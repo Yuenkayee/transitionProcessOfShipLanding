@@ -1,0 +1,8 @@
+{
+  "name": "transition_example",
+  "max_workers": 2,
+  "cases": [
+    {"id": "case_001", "seed": 1},
+    {"id": "case_002", "seed": 2}
+  ]
+}
