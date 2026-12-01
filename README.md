@@ -24,3 +24,5 @@
 ```
 
 依赖变更时，编辑 `pyproject.toml`，运行 `./scripts/project.sh lock`，并将 `uv.lock` 一起纳入版本管理。`simulate` 和 `analyze` 是后续开发入口，当前调用会明确报未实现，不产生仿真结果。
+
+运行 `./scripts/project.sh routes` 生成 `runs/route_demo/waypoints.csv` 和同图叠加的 `routes.svg`。示例固定随机种子 20261201，从正北起均匀抽取水平方位角，再转换为三维 `angle_ship`：绝对值为舰到机矢量与正北的夹角，符号区分东（正）、西（负）。R 为三维斜距；舰船初始中心为海面原点，示例初始机高等于目标高度 50 m。第一段以三维恒速到达移动的舰后参考点，等分数使间距最接近 `d1-d2`。第二段不拆分，持续时间为 `(d1-d2)/(v_heli-v_ship)`（速度换算为 m/s）。输出时间均相对初始时刻，位置采用 NED 米制坐标。
