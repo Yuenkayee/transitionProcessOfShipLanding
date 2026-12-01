@@ -1,0 +1,2 @@
+# transitionProcessOfShipLanding
+这是直升机着舰从进场到下降的过渡阶段，主要目的是从进场到实现对舰尾随，并最终进入下降阶段的判定窗口
