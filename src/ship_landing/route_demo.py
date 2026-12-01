@@ -21,16 +21,18 @@ def plot(routes, path):
                     f'<text x="45" y="{coord}" text-anchor="end">{-tick}</text>'])
     svg += ['<path d="M350 350V50" stroke="#777" stroke-dasharray="5 5"/>',
             '<text x="660" y="60">北 ↑　东 →</text>',
-            '<text x="660" y="90">圆点：第一段航路点</text>',
+            '<text x="660" y="90">圆点：起点与两段插值点</text>',
             '<text x="660" y="115">方块：A₁　叉号：A₂</text>']
     for case, (angle, points) in enumerate(routes, 1):
         color = colors[case-1]
         coords = [(350 + scale*p.east_m, 350 - scale*p.north_m) for p in points]
         vertices = ' '.join(f'{xx:.3f},{yy:.3f}' for xx, yy in coords)
         svg.append(f'<polyline points="{vertices}" stroke="{color}" fill="none"/>')
-        for xx, yy in coords[:-2]:
+        for point, (xx, yy) in zip(points, coords):
+            if point.name in ('A_1', 'A_2'):
+                continue
             svg.append(f'<circle cx="{xx:.3f}" cy="{yy:.3f}" r="2" fill="{color}"/>')
-        xx, yy = coords[-2]
+        xx, yy = next(coord for point, coord in zip(points, coords) if point.name == 'A_1')
         svg.append(f'<rect x="{xx-3}" y="{yy-3}" width="6" height="6" fill="{color}"/>')
         xx, yy = coords[-1]
         svg.append(f'<path d="M{xx-3} {yy-3}l6 6m-6 0l6 -6" stroke="{color}"/>')
@@ -53,10 +55,11 @@ def main():
             radius_xy = math.sqrt(1852**2 - 50**2)
             start = (radius_xy * math.cos(azimuth), radius_xy * math.sin(azimuth), -50.)
             angle = math.copysign(math.acos(start[0] / 1852), azimuth)
-            points = construct_route(start, 1, angle)
+            points = construct_route(start, 1, angle, delta_wayPoint=50.)
             routes.append((angle, points))
             writer.writerows((case, angle, *point) for point in points)
-            print(f'{case}: angle={angle:.4f}  A1.N={points[-2].north_m:.2f}  '
+            turn = next(point for point in points if point.name == 'A_1')
+            print(f'{case}: angle={angle:.4f}  A1.N={turn.north_m:.2f}  '
                   f'A2.N={points[-1].north_m:.2f}  points={len(points)}')
     plot(routes, output / 'routes.svg')
     print(output.resolve())
