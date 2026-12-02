@@ -8,15 +8,15 @@
 % 注意 matlab 函数都是从 1 开始编号数组的
 
 % 这是三维L1制导的函数,包含在仿真过程中单步迭代所需的全部流程
-function [L,nx,ny,nz,rp_idx,rp_prop]  = L1TrajectoryTracker_3d(rp_idx,rp_prop,currentPosition,currentVelocity)
-loadPath = '~/Desktop/TrackingFiles/fileForL1/';
+function [nx,ny,nz,rp_idx,rp_prop]  = L1TrajectoryTracker_3d(rp_idx,rp_prop,currentPosition,currentVelocity)
+loadPath = '/Users/yuanjiayi/Desktop/模型和算法/transitionProcessOfShipLanding/external/code/fileForL1';
 % data = load([loadPath 'dataOfTrajectoryPoint.mat']);
 data = load([loadPath 'dataOfTrajectoryPointTest.mat']);
-L1_distance = 200;
+L1_distance = 60;
 rp.idx = rp_idx;
 rp.proportion = rp_prop;
 rp = referencePointSeacher(rp,currentPosition, L1_distance,data);
-[nx,ny,nz,L] = L1TrackingLaw(rp,currentPosition, currentVelocity);
+[nx,ny,nz] = L1TrackingLaw(rp,currentPosition, currentVelocity);
 rp_idx = rp.idx;
 rp_prop = rp.proportion;
 end
@@ -24,7 +24,7 @@ end
 
 % 这是通过路径点结构体得到路径点坐标的函数
 function wayPointCoordinate = wayPointGenerator1(p)
-loadPath = '~/Desktop/TrackingFiles/fileForL1/';
+loadPath = '~/Desktop/fileForL1/';
 % data = load([loadPath 'dataOfTrajectoryPoint.mat']);
 data = load([loadPath 'dataOfTrajectoryPointTest.mat']);
 idx = p.idx;
@@ -221,14 +221,14 @@ function referencePoint = referencePointSeacher(referencePoint,currentPosition, 
 end
 
 % 这是L1制导律部分
-function [nx,ny,nz,L] = L1TrackingLaw(rP,currentPosition,currentVelocity)
+function [nx,ny,nz] = L1TrackingLaw(rP,currentPosition,currentVelocity)
 
 
     referencePoint = wayPointGenerator1(rP);
 
     % 这是L1矢量
     L1 = referencePoint - currentPosition;
-    L = norm(L1);
+
     % 这是重力加速度矢量，坐标系为北东地(美标右手系)
     gravityAcceleraction = [0;0;9.81];
 

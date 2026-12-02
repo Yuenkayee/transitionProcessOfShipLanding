@@ -29,3 +29,22 @@
 ### 锐角预处理
 
 `./scripts/project.sh preprocess` 以默认舰后距离 500/150 m 生成三组锐角对照，输出 `runs/preprocessing_demo/routes.svg` 及包含两种轨迹的 `waypoints.csv`。`processed, count = preArrangeTrace(planned, R=300, intenseAngle=0.5, sizeData=len(planned))` 直接使用 `construct_route` 的 `Waypoint` 列表；`L1_distance` 保留但不参与计算。原 MATLAB 的 10/20/10 三段弧采样保留；左边界截断在首点，若末采样点与保留边界重合则去重。恰好共线的折返没有唯一平面，会显式报错。处理后按原航路平均速度重新计时，不保证到达固定终点时仍与移动舰船保持原定间距。
+
+### 理想内环 L1 跟踪
+
+```python
+from ship_landing.algorithms.guidance import L1TrajectoryTracker
+from ship_landing.algorithms.path_preprocessing import preArrangeTrace
+
+reference, count = preArrangeTrace(planned)
+tracker = L1TrajectoryTracker(reference, L1_distance=60.)  # 每架次单独初始化
+load_ned = tracker.step(current_position, current_velocity)  # 每周期调用，m 与 m/s
+```
+
+无需 MAT 文件。跟踪器缓存不可变的三维路径坐标、各航段方向和长度平方，按 `TrackingLaw/TrackingSys` 的反馈顺序维护 `rp_idx`（1 基）、`rp_prop`（初值 0）。参考点是在有限前向搜索窗内沿路径遇到的第一个 L1 球面交点；用解析线段求交代替原 MATLAB 的分段二分。未找到交点时按投影保持或渐进推进；终点进入前视球后允许沿末段射线外推，参考点越过终点并不代表飞行器已经到达。
+
+返回的三个分量是 NED **比力除以 g**，不是航迹系过载，也不是净加速度。水平直飞时为 `(0, 0, -1)`。理想内环用 `a_NED = 9.81 * (n_N, n_E, n_D + 1)` 积分，重力只加回一次。保持原制导律的正弦死区 0.01；零速或重合的相邻航路点显式报错。
+
+运行 `./scripts/project.sh guidance` 生成三个独立架次。示例沿用 −20°、8°、24° 水平方位，规划初高分别为 50、75、100 m；初始速度沿首段，实际起点相对规划起点偏东 12 m、偏高 3 m。使用无风、无饱和、无响应延迟的质点模型，0.02 s 显式中点积分（含半步反馈），不回放规划位置或速度。进入末段且实机位置距固定终点不超过 2 m 记为到达，180 s 超时记为未到达；不据此判定着舰或舰后间距达标。
+
+`runs/guidance_demo/case_01/` 至 `case_03/` 各有一张 `tracking.svg`（等比例平面与高度剖面，叠加原始规划、预处理参考、闭环轨迹），以及路径和逐步状态/过载 CSV。`runs/guidance_demo/summary.csv` 汇总到达状态、时间、终点误差和三维路径误差；路径误差取到预处理后折线最近点的距离，不是同时间戳的位置差。
