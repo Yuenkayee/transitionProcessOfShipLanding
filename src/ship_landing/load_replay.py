@@ -4,9 +4,10 @@ import csv
 import math
 from pathlib import Path
 
+from .adapters.heli_bridge import run_interface
+from .algorithms.guidance import net_acceleration
 from .guidance_demo import main as simulate_ideal_cases
 from .guidance_demo import _panel
-from .simulation.closed_loop import _acceleration
 
 
 def _read(path):
@@ -40,7 +41,7 @@ def prepare(root):
             for interval, start, end in zip(loads, ideal, ideal[1:]):
                 if abs(interval['start_s']-start['time_s']) > 1e-10 or abs(interval['end_s']-end['time_s']) > 1e-10:
                     raise ValueError('理想过载时间戳不连续')
-                acceleration = _acceleration(_vector(interval, ('load_n_g', 'load_e_g', 'load_d_g')))
+                acceleration = net_acceleration(_vector(interval, ('load_n_g', 'load_e_g', 'load_d_g')))
                 dt = interval['end_s'] - interval['start_s']
                 velocity = tuple(value + rate*dt for value, rate in zip(velocity, acceleration))
                 writer.writerow([end['time_s'], *velocity])
@@ -88,6 +89,7 @@ def _plot_startup(path, case, commands, actual):
 
 def report(root):
     result = []
+    initial_gain = run_interface(root)['initial_feedback_gain']
     for case in range(1, 4):
         folder = root / f'case_{case:02d}'
         ideal = _read(folder / 'tracking.csv')
@@ -95,7 +97,8 @@ def report(root):
         actual = _read(folder / 'response.csv')
         if not len(ideal) == len(actual) == len(commands):
             raise ValueError(f'架次 {case} 记录长度不一致')
-        if any(math.dist(_vector(actual[0], keys), _vector(ideal[0], keys)) > 1e-6 for keys in (POSITION, VELOCITY)):
+        if (math.dist(_vector(actual[0], POSITION), _vector(ideal[0], POSITION)) > 1e-6 or
+                math.dist(_vector(actual[0], VELOCITY), tuple(v*initial_gain for v in _vector(ideal[0], VELOCITY))) > 1e-6):
             raise ValueError(f'架次 {case} 起始条件不一致')
         position_errors, velocity_errors = [], []
         for baseline, command, observed in zip(ideal, commands, actual):

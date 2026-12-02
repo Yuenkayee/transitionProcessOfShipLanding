@@ -24,6 +24,38 @@ def _advance(start, direction, fraction):
     return tuple(value + fraction * delta for value, delta in zip(start, direction))
 
 
+def net_acceleration(load_ned):
+    """NED 比力/g → NED 净加速度 (m/s²)。"""
+    north, east, down = _ned(load_ned)
+    return GRAVITY * north, GRAVITY * east, GRAVITY * (down + 1.)
+
+
+class ConstantSpeedCommand:
+    """以首帧速率为设定值，仅积分 NED 速度指令的方向。"""
+
+    def __init__(self, initial_velocity):
+        self.velocity = _ned(initial_velocity)
+        self.speed = math.hypot(*self.velocity)
+        if not 0. < self.speed < math.inf:
+            raise ValueError('指令初速必须为有限正数')
+
+    def advance(self, acceleration, dt):
+        acceleration = _ned(acceleration)
+        if not math.isfinite(dt) or dt < 0.:
+            raise ValueError('时间间隔必须为非负有限值')
+        direction = tuple(v / self.speed for v in self.velocity)
+        tangent = _advance(acceleration, direction, -_dot(direction, acceleration))
+        magnitude = math.hypot(*tangent)
+        if magnitude and dt:
+            angle = magnitude * dt / self.speed
+            cosine, sine = math.cos(angle), math.sin(angle)
+            rotated = tuple(cosine * u + sine * (a / magnitude)
+                            for u, a in zip(direction, tangent))
+            length = math.hypot(*rotated)
+            self.velocity = tuple(self.speed * (u / length) for u in rotated)
+        return self.velocity
+
+
 class L1TrajectoryTracker:
     """每架次以预处理后的 Waypoint 列表构造一次；rp_idx 对外沿用 MATLAB 的 1 基编号。"""
 

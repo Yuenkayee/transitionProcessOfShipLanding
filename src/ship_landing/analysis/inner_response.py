@@ -4,11 +4,10 @@ import csv
 import math
 from pathlib import Path
 
-from ..adapters.heli_bridge import reference_from_csv
-from ..algorithms.guidance import GRAVITY, L1TrajectoryTracker
+from ..adapters.heli_bridge import reference_from_csv, run_interface
+from ..algorithms.guidance import ConstantSpeedCommand, L1TrajectoryTracker, net_acceleration
 from ..guidance_demo import _panel
 from ..load_replay import COMMAND, POSITION, VELOCITY, _read, _vector
-from ..simulation.closed_loop import _acceleration
 
 
 DT = .02
@@ -26,7 +25,7 @@ def _write(path, columns, rows):
 def prepare(source, output):
     closed = _read(source/'case_01/formal.csv')
     initial = closed[0]
-    velocity = _vector(initial, VELOCITY)
+    velocity = _vector(initial, COMMAND)
     for case in range(1, 6):
         folder = output/f'case_{case:02d}'
         folder.mkdir(parents=True, exist_ok=True)
@@ -90,12 +89,13 @@ def _steps(output, responses, internals):
            'peak_other_axes_norm_m_s'), metrics)
     _write(output/'step_deltas.csv', ('axis', 'time_s', 'same_axis_raw_m_s', 'delta_n', 'delta_e', 'delta_d'), trace)
     _figure(output/'steps.svg', '配平附近的单轴速度阶跃：2 s 时增加 1 m/s，扣除恒指令对照',
-            '蓝虚线：指令增量　橙：输出滤波前（端口等效速度）　绿：反馈给制导的速度', panels)
+            '蓝虚线：指令增量　橙：反馈变换输出　绿：制导端实测速度', panels)
 
 
-def _lag_control(reference, initial, tau):
+def _lag_control(reference, initial, tau, constant_speed):
     position, velocity = _vector(initial, POSITION), _vector(initial, VELOCITY)
-    command = velocity
+    command = _vector(initial, COMMAND)
+    generator = ConstantSpeedCommand(command) if constant_speed else None
     tracker = L1TrajectoryTracker(reference)
     decay = math.exp(-DT/tau) if tau else 0.
     for index in range(9001):
@@ -105,10 +105,16 @@ def _lag_control(reference, initial, tau):
             return ('below_sea', index*DT, distance)
         if tracker.rp_idx >= len(reference)-1 and distance <= 2.:
             return ('reached', index*DT, distance)
-        command = tuple(value + DT*rate for value, rate in zip(command, _acceleration(load)))
+        acceleration = net_acceleration(load)
+        next_command = (generator.advance(acceleration, DT) if generator else
+                        tuple(value + DT*rate for value, rate in zip(command, acceleration)))
+        # 恒速正式闭环在本区间保持 command；历史质点对照采用右端指令。
+        held_command = command if generator else next_command
         position = tuple(origin + target*DT + (speed-target)*tau*(1-decay)
-                         for origin, target, speed in zip(position, command, velocity))
-        velocity = tuple(target + (speed-target)*decay for target, speed in zip(command, velocity))
+                         for origin, target, speed in zip(position, held_command, velocity))
+        velocity = (tuple(target + (speed-target)*decay for target, speed in zip(held_command, velocity))
+                    if tau else next_command)
+        command = next_command
     return ('timeout', 180., distance)
 
 
@@ -127,21 +133,24 @@ def report(source, output):
         internals.append(internal)
     _steps(output, responses, internals)
     hold = responses[0]
-    start_velocity = _vector(hold[0], VELOCITY)
+    start_velocity = tuple(hold[0][key]*1852/3600 for key in ('cmd_n_kn', 'cmd_e_kn', 'cmd_d_kn'))
     _write(output/'hold_metrics.csv', ('axis','mean_error_m_s','rms_error_m_s','max_abs_error_m_s'),
            ((axis, sum(errors)/len(errors), math.sqrt(sum(value**2 for value in errors)/len(errors)),
              max(map(abs, errors))) for axis, errors in
             ((key, [row[key]-target for row in hold]) for key,target in zip(VELOCITY,start_velocity))))
     lag_rows, event_rows, growth_rows = [], [], []
+    constant_speed = run_interface(source)['command_law'] == 'constant_speed_direction'
     for case in range(1, 4):
         folder = source/f'case_{case:02d}'
         full = _read(folder/'formal.csv')
         ref = reference_from_csv(folder/'route.csv')
         for tau in (0., 1.):
-            lag_rows.append((case, tau, *_lag_control(ref, full[0], tau)))
+            lag_rows.append((case, tau, *_lag_control(ref, full[0], tau, constant_speed)))
         tracker = L1TrajectoryTracker(ref)
         mismatch, discretization = 0., 0.
-        start_sq = math.hypot(*_vector(full[0], COMMAND))**2
+        initial_command = _vector(full[0], COMMAND)
+        start_sq = math.hypot(*initial_command)**2
+        generator = ConstantSpeedCommand(initial_command) if constant_speed else None
         previous = None
         for row in full:
             position, velocity = _vector(row, POSITION), _vector(row, VELOCITY)
@@ -154,20 +163,23 @@ def report(source, output):
             if previous is not None:
                 last_time, last_command, last_velocity, last_accel = previous
                 dt = row['time_s']-last_time
-                predicted = tuple(speed + dt*rate for speed, rate in zip(last_command, last_accel))
+                predicted = (generator.advance(last_accel, dt) if generator else
+                             tuple(speed + dt*rate for speed, rate in zip(last_command, last_accel)))
                 if math.dist(predicted, command) > 1e-8:
-                    raise ValueError('记录的速度指令不等于上一周期净加速度的积分')
-                mismatch += 2*dt*sum((cmd-measured)*rate for cmd,measured,rate in
-                                     zip(last_command,last_velocity,last_accel))
-                discretization += dt**2*math.hypot(*last_accel)**2
+                    raise ValueError('记录的速度指令与上一周期制导量复算结果不符')
+                if not generator:
+                    mismatch += 2*dt*sum((cmd-measured)*rate for cmd,measured,rate in
+                                         zip(last_command,last_velocity,last_accel))
+                    discretization += dt**2*math.hypot(*last_accel)**2
             delta_sq = math.hypot(*command)**2-start_sq
             if not math.isclose(delta_sq, mismatch+discretization, abs_tol=1e-7, rel_tol=1e-10):
                 raise ValueError('指令速率平方变化与测得的跟踪误差项不一致')
-            growth_rows.append((case,row['time_s'],delta_sq,mismatch,discretization))
-            previous = row['time_s'], command, velocity, _acceleration(load)
+            growth_rows.append((case,row['time_s'],delta_sq,None if generator else mismatch,
+                                None if generator else discretization))
+            previous = row['time_s'], command, velocity, net_acceleration(load)
             event_rows.append((case, row['time_s'], -position[2], row['cmd_d_m_s'], row['vd_m_s'],
                                math.hypot(*_vector(row, COMMAND)), math.hypot(*velocity),
-                               math.hypot(*_acceleration(load)), math.dist(position, tracker.reference_point)))
+                               math.hypot(*net_acceleration(load)), math.dist(position, tracker.reference_point)))
     _write(output/'kinematic_controls.csv', ('case','velocity_lag_s','event','time_s','distance_to_end_m'), lag_rows)
     _write(output/'before_sea.csv', ('case','time_s','height_m','cmd_d_m_s','feedback_d_m_s',
            'cmd_speed_m_s','feedback_speed_m_s','accel_norm_m_s2','actual_L1_m'), event_rows)
@@ -200,8 +212,8 @@ def report(source, output):
         keys = (COMMAND[axis], RAW[axis], VELOCITY[axis])
         panels.append((f'{label}向速度 (m/s)', [[(rows[idx]['time_s'], rows[idx][key]) for idx in valid]
                                            for rows,key in zip((closed,internals[4],responses[4]),keys)]))
-    _figure(output/'failure.svg', '第一架次：从起飞至首次低于海平面的闭环指令与响应',
-            '蓝虚线：实际闭环指令　橙：输出滤波前（端口等效速度）　绿：反馈给制导的速度', panels)
+    _figure(output/'failure.svg', '第一架次：闭环初段的指令与速度响应',
+            '蓝虚线：闭环指令　橙：反馈变换输出　绿：制导端实测速度', panels)
 
 
 if __name__ == '__main__':

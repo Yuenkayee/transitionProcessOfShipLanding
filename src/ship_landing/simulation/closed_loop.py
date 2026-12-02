@@ -2,7 +2,7 @@
 import math
 from typing import NamedTuple
 
-from ..algorithms.guidance import GRAVITY, L1TrajectoryTracker
+from ..algorithms.guidance import L1TrajectoryTracker, net_acceleration
 
 
 class Sample(NamedTuple):
@@ -16,10 +16,6 @@ class Sample(NamedTuple):
 
 def _advance(values, rates, interval):
     return tuple(value + rate * interval for value, rate in zip(values, rates))
-
-
-def _acceleration(load):
-    return (GRAVITY * load[0], GRAVITY * load[1], GRAVITY * (load[2] + 1.))
 
 
 def simulate_ideal(waypoints, position, velocity, *, L1_distance=60., dt=0.02,
@@ -41,10 +37,10 @@ def simulate_ideal(waypoints, position, velocity, *, L1_distance=60., dt=0.02,
         if interval <= 0:
             break
         mid_position = _advance(position, velocity, interval / 2)
-        mid_velocity = _advance(velocity, _acceleration(load), interval / 2)
+        mid_velocity = _advance(velocity, net_acceleration(load), interval / 2)
         mid_load = tracker.step(mid_position, mid_velocity)
         if record_midpoint is not None:
             record_midpoint(time, time + interval, mid_load)
         position = _advance(position, mid_velocity, interval)
-        velocity = _advance(velocity, _acceleration(mid_load), interval)
+        velocity = _advance(velocity, net_acceleration(mid_load), interval)
     return samples, False

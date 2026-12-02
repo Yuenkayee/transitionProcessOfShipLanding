@@ -13,9 +13,23 @@ for index = 1:numel(fields)
     assignin('base',fields{index},params.(fields{index}));
 end
 mdl = 'HELI_CONT_V_NED';
-copyfile(fullfile(inner,'simu',[mdl '.slx']),fullfile(output,[mdl '.slx']));
+modelSource = fullfile(inner,'simu');
+if diagnose
+    modelSource = getenv('HELI_BASELINE');
+end
+copyfile(fullfile(modelSource,[mdl '.slx']),fullfile(output,[mdl '.slx']));
 load_system(fullfile(output,[mdl '.slx']));
 cleanup = onCleanup(@() close_system(mdl,0));
+hasOutputFilter = getSimulinkBlockHandle([mdl '/HELI_CONT/Filter']) ~= -1;
+interface.initial_feedback_gain = 0.3 * 3.333;
+if hasOutputFilter
+    interface.initial_feedback_gain = 1;
+end
+interface.command_law = 'constant_speed_direction';
+if replay
+    interface.command_law = 'replay';
+end
+writelines(string(jsonencode(interface)),fullfile(output,'interface.json'));
 Simulink.fileGenControl('set','CacheFolder',fullfile(output,'cache'), ...
     'CodeGenFolder',fullfile(output,'codegen'),'createDir',true);
 delete_line(mdl,'In1/1','HELI_CONT/1');
@@ -36,10 +50,13 @@ if replay
         add_line(mdl,pair{1},[pair{2} '/1']);
     end
 else
+    add_block('simulink/Discrete/Unit Delay',[mdl '/Velocity command'], ...
+        'InitialCondition','heliInitialVelocity','SampleTime','0.02');
     add_block('simulink/User-Defined Functions/Level-2 MATLAB S-Function',[mdl '/Guidance'], ...
         'FunctionName','heli_guidance_block');
     add_block('simulink/Sinks/Stop Simulation',[mdl '/Reached']);
-    add_line(mdl,'Guidance/1','To knots/1');
+    add_line(mdl,'Guidance/1','Velocity command/1');
+    add_line(mdl,'Velocity command/1','To knots/1');
     add_line(mdl,'Position/1','Guidance/1');
     add_line(mdl,'To SI/1','Guidance/2');
     add_line(mdl,'Guidance/2','Reached/1');
@@ -83,6 +100,7 @@ for number = 1:caseCount
     position = data(1,2:4)';
     velocity = data(1,5:7)';
     assignin('base','heliPosition',position);
+    assignin('base','heliInitialVelocity',velocity);
     knots = velocity * (3600/1852);
     assert(hypot(velocity(1),velocity(2))>1e-8,'水平初速为零时不能由首段确定机头朝向');
     assert(norm(knots)^2>10,'当前初始化只适用于 HELI_CONT 的正常速度指令分支');
@@ -93,17 +111,20 @@ for number = 1:caseCount
     delta = zeros(9,1);
     delta([1 5 2]) = converter(knots*0.3*0.514444,attitude) - params.V_0;
     assignin('base','heliPerturbation',delta);
-    initial = Simulink.SimulationData.Dataset;
-    filters = {'Transfer Fcn','Transfer Fcn1','Transfer Fcn2'};
-    for index = 1:numel(filters)
-        state = Simulink.SimulationData.State;
-        state.BlockPath = Simulink.SimulationData.BlockPath([mdl '/HELI_CONT/Filter/' filters{index}]);
-        state.Label = 'CSTATE';
-        state.Values = timeseries(knots(index),0);
-        initial = initial.addElement(state);
+    if hasOutputFilter
+        % 历史闭环副本的端口有三个输出滤波器，回放时复现其原始初态。
+        initial = Simulink.SimulationData.Dataset;
+        filters = {'Transfer Fcn','Transfer Fcn1','Transfer Fcn2'};
+        for index = 1:numel(filters)
+            state = Simulink.SimulationData.State;
+            state.BlockPath = Simulink.SimulationData.BlockPath([mdl '/HELI_CONT/Filter/' filters{index}]);
+            state.Label = 'CSTATE';
+            state.Values = timeseries(knots(index),0);
+            initial = initial.addElement(state);
+        end
+        assignin('base','heliInitial',initial);
+        set_param(mdl,'LoadInitialState','on','InitialState','heliInitial');
     end
-    assignin('base','heliInitial',initial);
-    set_param(mdl,'LoadInitialState','on','InitialState','heliInitial');
     if replay
         command = readmatrix(fullfile(folder,'command.csv'),'NumHeaderLines',1);
         assignin('base','heliCommand',timeseries(command(:,2:4),command(:,1)));
@@ -151,7 +172,7 @@ for number = 1:caseCount
         assert(directionError<1e-8 && norm(residual)<1e-8,'初始速度方向或内环指令与实际状态不一致');
     else
         builder = java.lang.ProcessBuilder({getenv('HELI_PYTHON'),'-u','-m','ship_landing.adapters.heli_bridge', ...
-            ideal,fullfile(folder,'formal.csv')});
+            ideal,fullfile(folder,'formal.csv'),get_param([mdl '/Velocity command'],'SampleTime')});
         builder.redirectError(java.io.File(fullfile(folder,'bridge_errors.log')));
         proc = builder.start();
         bridge.writer = java.io.PrintWriter(proc.getOutputStream(),true);
