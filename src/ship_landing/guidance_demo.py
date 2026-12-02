@@ -8,7 +8,7 @@ from .algorithms.path_preprocessing import preArrangeTrace
 from .simulation.closed_loop import simulate_ideal
 
 
-def _panel(series, box, xlabel, ylabel, equal=False):
+def _panel(series, box, xlabel, ylabel, equal=False, styles=None):
     left, top, width, height = box
     coords = [pair for curve in series for pair in curve]
     horizontal, vertical = zip(*coords)
@@ -27,8 +27,9 @@ def _panel(series, box, xlabel, ylabel, equal=False):
         svg.extend([f'<path d="M{axis_x} {top}v{height} M{left} {axis_y}h{width}" stroke="#dee3e8"/>',
                     f'<text x="{axis_x}" y="{top+height+20}" text-anchor="middle">{label_x:.0f}</text>',
                     f'<text x="{left-8}" y="{axis_y+4}" text-anchor="end">{label_y:.0f}</text>'])
-    styles = ['stroke="#959ba3" stroke-dasharray="2 4" stroke-width="2"',
-              'stroke="#cf571a" stroke-width="2.5"', 'stroke="#174f89" stroke-dasharray="7 5" stroke-width="1.7"']
+    styles = styles or ['stroke="#959ba3" stroke-dasharray="2 4" stroke-width="2"',
+              'stroke="#cf571a" stroke-width="2.5"', 'stroke="#174f89" stroke-dasharray="7 5" stroke-width="1.7"',
+              'stroke="#008465" stroke-width="2.1"']
     for curve, style in zip(series, styles):
         vertices = ' '.join(f'{left+width/2+(east-center_x)*scale_x:.2f},{top+height/2-(north-center_y)*scale_y:.2f}'
                             for east, north in curve)
@@ -71,8 +72,7 @@ def _path_distances(reference, samples):
         yield math.sqrt(best)
 
 
-def main():
-    root = Path('runs/guidance_demo')
+def main(root=Path('runs/guidance_demo'), *, save_midpoints=False):
     root.mkdir(parents=True, exist_ok=True)
     summaries = []
     for case, (degrees, altitude) in enumerate(((-20, 50), (8, 75), (24, 100)), 1):
@@ -85,7 +85,15 @@ def main():
         reference, _ = preArrangeTrace(raw)
         first, second = reference[:2]
         velocity = tuple((end-origin)/(second.time_s-first.time_s) for origin, end in zip(first[2:], second[2:]))
-        samples, reached = simulate_ideal(reference, (start[0], start[1]+12., start[2]-3.), velocity)
+        initial_position = (start[0], start[1]+12., start[2]-3.)
+        if save_midpoints:
+            with (folder/'midpoint_load.csv').open('w', newline='', encoding='utf-8') as stream:
+                writer = csv.writer(stream)
+                writer.writerow(['start_s', 'end_s', 'load_n_g', 'load_e_g', 'load_d_g'])
+                samples, reached = simulate_ideal(reference, initial_position, velocity,
+                    record_midpoint=lambda start_s, end_s, load: writer.writerow((start_s, end_s, *load)))
+        else:
+            samples, reached = simulate_ideal(reference, initial_position, velocity)
         errors = list(_path_distances(reference, samples))
         with (folder/'route.csv').open('w', newline='', encoding='utf-8') as stream:
             writer = csv.writer(stream)

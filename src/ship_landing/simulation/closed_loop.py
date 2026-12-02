@@ -23,7 +23,7 @@ def _acceleration(load):
 
 
 def simulate_ideal(waypoints, position, velocity, *, L1_distance=60., dt=0.02,
-                   max_time=180., terminal_radius=2.):
+                   max_time=180., terminal_radius=2., record_midpoint=None):
     """返回 (采样记录, 是否进入终点球)。积分中不使用规划时间戳修正状态。"""
     if not all(math.isfinite(value) and value > 0 for value in (dt, max_time, terminal_radius)):
         raise ValueError('步长、时限和终点容差必须为有限正数')
@@ -43,6 +43,8 @@ def simulate_ideal(waypoints, position, velocity, *, L1_distance=60., dt=0.02,
         mid_position = _advance(position, velocity, interval / 2)
         mid_velocity = _advance(velocity, _acceleration(load), interval / 2)
         mid_load = tracker.step(mid_position, mid_velocity)
+        if record_midpoint is not None:
+            record_midpoint(time, time + interval, mid_load)
         position = _advance(position, mid_velocity, interval)
         velocity = _advance(velocity, _acceleration(mid_load), interval)
     return samples, False
