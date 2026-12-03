@@ -55,7 +55,7 @@ load_ned = tracker.step(current_position, current_velocity)  # 每周期调用�
 
 在 **Normal** 模式下，仿真开始时自动打开“过渡阶段航迹”窗口。左图俯视东、北坐标，右图显示三维航迹，高度取 NED 地向坐标的相反数。两图叠加原始离散航路点、原始规划折线、预处理参考路径和实际航迹；橙色实点标记当前机位。仿真结束或点击 **Stop** 后，窗口保留截至停止时刻的完整航迹。切换架次再运行，窗口会重新绘制。
 
-运行时在模型工作区生成原始与预处理航路 `plannedNED`、`referenceNED`（3×点数，米），每 0.02 s 用实际 NED 位置和速度进行 L1 制导与恒速转向。内环端口输入、输出均为节。点击 **Simulation Data Inspector**，可对比 `velocity_command_kn`、`velocity_feedback_kn`，查看 `position_NED_m`、`load_NED_g` 和参考点进度 `rp_index_fraction`。同一组信号也保存在仿真输出 `out.logsout` 中。模型在进入末段的 2 m 终点球或达到 180 s 时停止。
+运行时在模型工作区生成原始与预处理航路 `plannedNED`、`referenceNED`（3×点数，米）。定步长 `ode4` 每 0.02 s 推进动力学，L1 以同一周期更新过载和终点判断。模型工作区的 `commandPeriod` 为 0.5 s（2 Hz）。恒速转向模块按此周期采样 L1 过载，用 0.5 s 积分得到下一拍的速度指令。内环从首段初速开始，在相邻指令时刻之间保持同一组 NED 速度分量。内环端口输入、输出均为节。点击 **Simulation Data Inspector**，可对比 `velocity_command_kn`、`velocity_feedback_kn`，查看 `position_NED_m`、`load_NED_g` 和参考点进度 `rp_index_fraction`。同一组信号也保存在仿真输出 `out.logsout` 中。模型在进入末段的 2 m 终点球或达到 180 s 时停止。
 
 ### Simulink 正式内环对比
 
