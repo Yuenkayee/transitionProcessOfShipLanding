@@ -49,15 +49,28 @@ load_ned = tracker.step(current_position, current_velocity)  # 每周期调用�
 
 `runs/guidance_demo/case_01/` 至 `case_03/` 各有一张 `tracking.svg`（等比例平面与高度剖面，叠加原始规划、预处理参考、闭环轨迹），以及路径和逐步状态/过载 CSV。`runs/guidance_demo/summary.csv` 汇总到达状态、时间、终点误差和三维路径误差；路径误差取到预处理后折线最近点的距离，不是同时间戳的位置差。
 
-### 在 Simulink 界面运行整个闭环
+### 在 Simulink 界面运行 Dubins 闭环
 
-在 MATLAB R2024b 中打开 `matlab/model/inner_loop/simu/Close_Loop_transition.slx`，双击顶层 **Flight plan**，选择架次，然后点击 **Run**。架次 1、2、3 的初始水平方位与规划高度依次为 −20° / 50 m、8° / 75 m、24° / 100 m。模型从自身位置查找仓库内的配平数据、MATLAB 类和初始化函数。首次编译和内环控制器综合可能需要一些时间。
+在 MATLAB R2024b 打开 `matlab/model/inner_loop/simu/Close_Loop_transition.slx`，双击 **Flight plan** 选择架次并设置四个参数。模型使用 Navigation Toolbox 的 `dubinsConnection`、Optimization Toolbox 的 `fsolve`、Control System Toolbox 的 `lqr`，以及原模型使用的 Simulink 和 Robust Control Toolbox。
 
-在 **Normal** 模式下，仿真开始时自动打开“过渡阶段航迹”窗口。左图俯视东、北坐标，右图显示三维航迹，高度取 NED 地向坐标的相反数。两图叠加原始离散航路点、原始规划折线、预处理参考路径和实际航迹；橙色实点标记当前机位。仿真结束或点击 **Stop** 后，窗口保留截至停止时刻的完整航迹。切换架次再运行，窗口会重新绘制。
+| 参数 | 默认值 | 含义 |
+| --- | ---: | --- |
+| `r_dubins` | 1200 m | 左、右圆弧的半径，100 节时相当于约 12.7° 的协调转弯坡度 |
+| `d_dubins` | 150 m | 到达时刻舰船正南的水平距离 |
+| `v_heli` | 100 kt | 全程速度指令模长 |
+| `v_ship` | 30 kt | 舰船沿正北的恒速，要求小于直升机速率 |
 
-运行时在模型工作区生成原始与预处理航路 `plannedNED`、`referenceNED`（3×点数，米）。定步长 `ode4` 每 0.02 s 推进动力学，L1 以同一周期更新过载和终点判断。模型工作区的 `commandPeriod` 为 0.5 s（2 Hz）。恒速转向模块按此周期采样 L1 过载，用 0.5 s 积分得到下一拍的速度指令。内环从首段初速开始，在相邻指令时刻之间保持同一组 NED 速度分量。内环端口输入、输出均为节。点击 **Simulation Data Inspector**，可对比 `velocity_command_kn`、`velocity_feedback_kn`，查看 `position_NED_m`、`load_NED_g` 和参考点进度 `rp_index_fraction`。同一组信号也保存在仿真输出 `out.logsout` 中。模型在进入末段的 2 m 终点球或达到 180 s 时停止。
+三个旧测例的实际起点相对原规划起点偏东 12 m、偏高 3 m，初始高度依次为 53、78、103 m。默认速度下完整入场 NED 速度沿用原测例。架次 2、3 带下降速度，先用 2 s 匀速改平，固定水平航迹方向，航迹倾角线性减至零。Dubins 机动从改平完成的位置开始，在该高度内完成。架次 1 直接进入等高段。
 
-### Simulink 正式内环对比
+`dubins_plan.m` 对候选到达时间计算移动目标位置，指定末端航迹正北，比较 LSL、LSR、RSL、RSR、LRL、RLR 六类曲线。若候选时间延后 Δt，可在原终端向北追加长度为 `v_ship × Δt` 的直线。因此最短几何长度扣除直升机可飞距离的差值单调递减。程序二分夹逼最早可能到达时刻，并验证路径长度、移动终点和终端方向的残差。若长度发生跳跃而未形成等式根，程序会报告无法认证该参数组合。最短性针对给定改平出口、速度、转弯半径与终端方向。
+
+**Dubins tracking** 解析生成参考位置和切向速度，以实测位置偏差修正速度方向，每 0.02 s 输出定模长 NED 速度，端口前换算为节。**Stern capture** 在计划到达时刻起检查实际三维舰后点误差 ≤2 m、实际航迹偏北 ≤2°、地向速率绝对值 <0.5 m/s。超出计划 30 s 仍未捕获则超时。恒定 100/30 节意味着终点具有 70 节的相对前向速度，捕获代表进入同向跟舰的交接位置，持续定距尾随还需要后续减速控制。
+
+顶层 **Manual Switch** 的第 1 路为理想速度反馈，第 2 路（默认）为正式九状态 LPV 模型的速度端口。`UWV_CONT/Select Dubins servo` 默认选择按地速航迹角调度的 LQI 速度伺服，将指令送入原四通道执行器接口，保留原 LPV 动力学、扰动及 NED 单位换算。按模型修正量重新求解各架次入场配平（含滚转、俯仰及四个操纵量），偏航使用原始配平值。稳态表按 5° 航迹角取点，积分速度误差补偿稳态偏差，并加入转弯前馈。本次数值验证使用模型现有的操纵量配置，两个原速度控制器的输入限幅均处于关闭状态。
+
+运行 `./scripts/project.sh dubins` 可重做三组理想/正式闭环和正式内环的独立左一周、右一周、直飞试验。目录 `runs/dubins/run_*/` 包含 `summary.csv`、`actions.csv`、各架次的轨迹 CSV 和 `comparison.png`。单架次在 Simulink 的 Normal 模式下保留实时和结束时的轨迹窗口。
+
+### L1 正式内环对比
 
 运行 `./scripts/project.sh compare-heli`。需 MATLAB/Simulink R2024b、Control System Toolbox、Robust Control Toolbox 及模型所需编译环境；可用 `MATLAB_BIN` 指定 MATLAB 可执行文件。命令先重算相同三架次的理想基线，再用 `matlab/model/inner_loop/simu/HELI_CONT_V_NED.slx` 的完整内环运行。不会用理想轨迹替代正式模型结果。
 

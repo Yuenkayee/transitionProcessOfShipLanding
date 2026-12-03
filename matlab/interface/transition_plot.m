@@ -77,8 +77,6 @@ run.finish = @finish;
         for k = 1:2
             ax = nexttile(tiles);
             hold(ax,'on');
-            raw = routeLine(ax,planned,k==2,'--',...
-                'Color',[0.45 0.48 0.51],'LineWidth',1.4);
             ref = routeLine(ax,reference,k==2,'-',...
                 'Color',[0.13 0.40 0.68],'LineWidth',1.3);
             pts = routeLine(ax,planned,k==2,'o',...
@@ -98,8 +96,8 @@ run.finish = @finish;
                 title(ax,'三维航迹');
             end
         end
-        key = legend(ax,[pts raw ref curves(2)],...
-            {'离散航路点','原始规划路径','预处理参考路径','实际航迹'},'Orientation','horizontal');
+        key = legend(ax,[pts ref curves(2)],...
+            {'动作切换点','Dubins 规划航迹','实际航迹'},'Orientation','horizontal');
         key.Layout.Tile = 'south';
     end
 

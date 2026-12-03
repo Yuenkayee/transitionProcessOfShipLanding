@@ -12,6 +12,8 @@ export HELI_MODE="${1:-feedback}"
 if [ "$HELI_MODE" = diagnose ]; then
   export HELI_BASELINE="$(cd "${2:?需要已有完整闭环的运行目录}" && pwd)"
   results=runs/inner_response
+elif [ "$HELI_MODE" = dubins ]; then
+  results=runs/dubins
 elif [ "$HELI_MODE" = replay ]; then
   results=runs/heli_replay
 else
@@ -20,6 +22,12 @@ fi
 mkdir -p "$results"
 export HELI_OUTPUT="$(mktemp -d "$PWD/$results/run_XXXXXXXX")"
 echo "本次对比目录：$HELI_OUTPUT"
+if [ "$HELI_MODE" = dubins ]; then
+  cd "$HELI_OUTPUT"
+  "$matlab_bin" -singleCompThread -batch "addpath(fullfile(getenv('HELI_ROOT'),'matlab','interface')); run_dubins_cases(pwd)" > matlab.log 2>&1 || { tail -40 matlab.log >&2; exit 1; }
+  cat summary.csv actions.csv
+  exit 0
+fi
 if [ "$HELI_MODE" = diagnose ]; then
   "$HELI_PYTHON" -m ship_landing.analysis.inner_response prepare "$HELI_BASELINE" "$HELI_OUTPUT"
 elif [ "$HELI_MODE" = replay ]; then
