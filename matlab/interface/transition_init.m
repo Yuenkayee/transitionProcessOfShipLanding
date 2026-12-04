@@ -7,6 +7,11 @@ speed=str2double(get_param(mask,'v_heli'))*kn;
 shipSpeed=str2double(get_param(mask,'v_ship'))*kn;
 radius=str2double(get_param(mask,'r_dubins'));
 offset=str2double(get_param(mask,'d_dubins'));
+afterOffset=str2double(get_param(mask,'d_afterTransition'));
+afterHeight=str2double(get_param(mask,'h_afterTransition'));
+validateattributes(afterOffset,{'double'},{'scalar','finite','positive','<',offset});
+validateattributes(afterHeight,{'double'},{'scalar','finite','positive'});
+assignin(ws,'afterTarget',[afterOffset;afterHeight]);
 validateattributes(speed,{'double'},{'scalar','finite','positive'});
 % Reconstruct the original three first-leg velocities, including down speed.
 cases=[-20 50;8 75;24 100];
