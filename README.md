@@ -51,7 +51,7 @@ load_ned = tracker.step(current_position, current_velocity)  # 每周期调用�
 
 ### 在 Simulink 界面运行 Dubins 闭环
 
-在 MATLAB R2024b 打开 `matlab/model/inner_loop/simu/Close_Loop_transition.slx`，双击 **Flight plan** 选择架次并设置下列参数。模型使用 Navigation Toolbox 的 `dubinsConnection`、Optimization Toolbox 的 `fsolve`、Control System Toolbox 的 `lqr`，以及原模型使用的 Simulink 和 Robust Control Toolbox。
+在 MATLAB R2024b 打开 `matlab/model/inner_loop/simu/Close_Loop_transition.slx`，双击 **Flight plan** 选择架次并设置下列参数。模型使用 Navigation Toolbox 的 `dubinsConnection`、Optimization Toolbox 的 `fsolve`、Control System Toolbox 及 Robust Control Toolbox 的 H∞ 综合，以及 Simulink。
 
 | 参数 | 默认值 | 含义 |
 | --- | ---: | --- |
@@ -60,6 +60,7 @@ load_ned = tracker.step(current_position, current_velocity)  # 每周期调用�
 | `d_afterTransition` | 95 m | 稳定跟舰点到舰船正南的距离，取值在 0 和 `d_dubins` 之间 |
 | `h_afterTransition` | 50 m | 稳定跟舰点的海面高度，NED 的 D 坐标为其负值 |
 | `v_heli` | 100 kt | 改平及 Dubins 段的速度指令模长 |
+| `EntryAttitude` | Course aligned | 进场实际偏航角等于水平航迹角 `atan2(v_E,v_N)`。滚转、俯仰与机体速度由前飞配平确定。Historical 和 Forward trim 保留为旧算例对照 |
 | `v_ship` | 30 kt | 舰船沿正北的恒速，要求小于直升机速率 |
 
 三个旧测例的实际起点相对原规划起点偏东 12 m、偏高 3 m，初始高度依次为 53、78、103 m。默认速度下完整入场 NED 速度沿用原测例。架次 2、3 带下降速度，先用 2 s 匀速改平，固定水平航迹方向，航迹倾角线性减至零。Dubins 机动从改平完成的位置开始，在该高度内完成。架次 1 直接进入等高段。
@@ -69,15 +70,15 @@ load_ned = tracker.step(current_position, current_velocity)  # 每周期调用�
 **Dubins tracking** 每 0.02 s 生成 NED 速度指令，正式内环的输入、输出端口使用节。**Stern capture** 根据所选速度反馈、积分位置和九状态模型的实际姿态切换阶段。仿真持续到稳定跟舰判定成立，或达到超时上限。
 
 1. **捕获舰后点。** 自计划到达时刻起，三维舰后点误差须 ≤2 m，实测水平航迹偏北须 ≤2°，地向速率绝对值须 <0.70 m/s。超出计划 30 s 仍未捕获会以失败结束。
-2. **等高减速。** 锁定捕获时的高度和水平航迹方向，修正横向偏移和高度偏差。指令速率从捕获前的指令值 `v_heli` 平滑过渡到舰速，滤波时间常数按捕获时的实测速率计算。两级低通的初始时间常数取 `0.70 × 剩余纵向距离 / (2 × 初始相对速率)`，范围为 0.1 至 3 s。滤波尾段在 8 至 10 倍时间常数之间平滑收束。内环的 `cmdTrans` 用同一增益除外部节指令，`feedbackTrans` 用该增益乘原生节反馈，增益从 3.333 连续降至 1。正式 LQI 的旧端口单位换算由 `Servo command units` 适配。默认参数下，九状态动力学在约 30 节配平附近工作，外部速度曲线包含端口缩放的作用。
+2. **等高减速。** 锁定捕获时的高度和水平航迹方向，修正横向偏移和高度偏差。指令速率从捕获前的指令值 `v_heli` 平滑过渡到舰速，滤波时间常数按捕获时的实测速率计算。两级低通的初始时间常数取 `0.70 × 剩余纵向距离 / (2 × 初始相对速率)`，范围为 0.1 至 3 s。滤波尾段在 8 至 10 倍时间常数之间平滑收束。NED 内环按滤波后的指令模长计算缩放增益，指令进入原生内环时除以该增益，速度反馈用同一增益还原。默认 100 节巡航对应原生约 30 节，跟舰时恢复 1∶1。
 3. **追近移动目标。** 滤波结束且实测速度矢量与沿捕获航向的舰速之差 ≤0.25 m/s 后，追近参考切换到 `[v_ship*t − d_afterTransition, 0, −h_afterTransition]`（此式舰速使用 m/s）。以正北舰速为基准，逐轴叠加 `(2/π) × 限幅 × atan(位置误差 / 距离尺度)`。北、东、地三轴限幅分别为 3、2、1.5 m/s，距离尺度分别为 4、3、2 m，修正量在追近入口经两级 1 s 低通响应平滑接入。
 4. **稳定跟舰。** 三维位置误差 ≤1 m、相对舰船的三维速度误差 ≤0.20 m/s、航迹偏北 ≤1°（舰速为零时略去航迹角）、绝对偏航角偏北 ≤2°、滚转和俯仰相对原配平的偏差均 ≤2°，且三个机体系角速率各 ≤1°/s。所有条件连续满足 3 s 才判定完成，中途越界会重计时。捕获后的超时预算为 90 s 加上初始高度差除以 1.5 m/s、两目标纵距差除以 3 m/s。超时会以失败结束。
 
 阶段切换与停止门限位于 `matlab/interface/after_transition_phase.m`，低通响应与追近制导律位于 `matlab/interface/after_transition_command.m`。理想分支直接积分指令速度，并使用并行运行的九状态模型判定姿态；正式分支使用同一模型的实际速度与姿态。
 
-顶层 **Manual Switch** 的第 1 路为理想速度反馈，第 2 路（默认）为正式九状态 LPV 模型的速度端口。`UWV_CONT/Select Dubins servo` 默认选择按地速航迹角调度的 LQI 速度伺服，将指令送入原四通道执行器接口，保留原 LPV 动力学、扰动及 NED 单位换算。按模型修正量重新求解各架次入场配平（含滚转、俯仰及四个操纵量），偏航使用原始配平值。稳态表按 5° 航迹角取点，积分速度误差补偿稳态偏差，并加入转弯前馈。本次数值验证使用模型现有的操纵量配置，两个原速度控制器的输入限幅均处于关闭状态。
+顶层 **Manual Switch** 的第 1 路为理想速度反馈，第 2 路（默认）为正式直升机反馈。正式分支内嵌从 `external/code/inner_loop/simu/HELI_CONT_V_NED.slx` 导入的 `HELI_CONT` 子系统。初始化从 `external/code/inner_loop/datas/landingParam.mat` 加载参数，使用同目录树下的模型和算法。转弯配平前馈与原固定 H∞ 的闭环修正相加，送入原九状态动力学。额外的状态输出供任务监督器读取。理想分支的姿态门限同样使用实际并行内环。
 
-运行 `./scripts/project.sh dubins` 可重做三组理想/正式闭环和正式内环的独立左一周、右一周、直飞试验。目录 `runs/dubins/run_*/` 包含 `summary.csv`、`actions.csv`、各架次的 `ideal.csv`、`formal.csv` 和 `comparison.png`。汇总记录捕获、追近和完成时刻，逐步日志记录相对舰船的位置与速度误差、端口增益、姿态及角速率。对比图显示全程水平航迹、捕获后的舰后距离、高度和地速。Normal 模式下的实时与结束轨迹窗口同时标出 AfterTransition 移动目标。
+运行 `./scripts/project.sh dubins` 按模型保存的入场设定运行三组理想与正式闭环，记录首帧实际偏航角、航迹角及环绕到 ±180° 的差值，并在 Course aligned 初态下验证左转一周、右转一周和直飞。运行 `./scripts/project.sh dubins Historical` 可复现原入场姿态。批处理先写入各架次的结果和状态，任何架次未达标时会返回非零退出码。目录 `runs/dubins/run_*/` 包含 `summary.csv`、`actions.csv`、各架次的 `ideal.csv`、`formal.csv` 和 `comparison.png`。汇总记录捕获、追近和完成时刻，逐步日志记录相对舰船的位置与速度误差、端口增益、姿态及角速率。对比图显示全程水平航迹、捕获后的舰后距离、高度和地速。Normal 模式下的实时与结束轨迹窗口同时标出 AfterTransition 移动目标。
 
 ### L1 正式内环对比
 

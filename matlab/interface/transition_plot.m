@@ -32,6 +32,7 @@ fig = findall(groot,'Type','figure','Tag',tag);
 position = zeros(3,1024);
 count = 0;
 lastTime = -inf;
+seaTime = NaN;
 curves = gobjects(1,2);
 targets = gobjects(1,2);
 heading = gobjects(1);
@@ -42,7 +43,7 @@ run.listener = add_exec_event_listener([mdl '/NED position'],'PostOutputs',@samp
 run.finish = @finish;
 
     function sample(block,~)
-        if ~block.IsMajorTimeStep || block.CurrentTime <= lastTime
+        if ~isnan(seaTime) || ~block.IsMajorTimeStep || block.CurrentTime <= lastTime
             return
         end
         count = count + 1;
@@ -51,7 +52,12 @@ run.finish = @finish;
         end
         position(:,count) = block.OutputPort(1).Data(:);
         lastTime = block.CurrentTime;
-        % Keep every solver sample. Only repaint at an interactive rate.
+        if count>1 && position(3,count)>=0
+            % Show the flight up to the first crossing. Raw solver logs continue.
+            seaTime=lastTime;
+            prev=position(:,count-1);curr=position(:,count);
+            position(:,count)=prev-prev(3)/(curr(3)-prev(3))*(curr-prev);
+        end
         if isgraphics(fig) && (count == 2 || toc(lastDraw) >= 0.1)
             render('运行中');
             lastDraw = tic;
@@ -113,6 +119,7 @@ run.finish = @finish;
             curves(2).ZData = -position(3,1:count);
             set(targets,'YData',shipSpeed*lastTime-after(1));
         end
+        if ~isnan(seaTime), status='首次越过海面'; end
         heading.String = sprintf('架次 %s · %s · %.2f s',sortie,status,max(0,lastTime));
         drawnow limitrate;
     end

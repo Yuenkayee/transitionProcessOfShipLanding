@@ -16,7 +16,7 @@ if isempty(cachedSpeed) || speed~=cachedSpeed || ~isequal(plant,cachedPlant)
     obs=zeros(3,9,numel(angles));
     for k=1:numel(angles)
         goal=speed*[cos(angles(k));sin(angles(k));0];
-        z=equilibrium(p,basis,goal,opt);
+        z=dubins_equilibrium(p,basis,goal,opt);
         x=z(1:9); table(1:13,k)=z;
         C=zeros(3,9);
         for j=[1 5 2 8 4 9]
@@ -43,36 +43,7 @@ if isempty(cachedSpeed) || speed~=cachedSpeed || ~isequal(plant,cachedPlant)
     cachedSchedule=table; cachedSpeed=speed; cachedPlant=plant;
 end
 schedule=cachedSchedule;
-% Exact entry equilibrium, including each legacy entry's vertical velocity.
-v=velocity/portScale;
-downKnots=min(max(v(3)/0.514444,0),10);
-if downKnots<=5
-    fraction=downKnots/5;
-    A=p.A_0*(1-fraction)+p.A_5*fraction;
-    B=p.B_0*(1-fraction)+p.B_5*fraction;
-else
-    fraction=(downKnots-5)/5;
-    A=p.A_5*(1-fraction)+p.A_10*fraction;
-    B=p.B_5*(1-fraction)+p.B_10*fraction;
-end
-z=equilibrium(p,null([A B]),v,optimoptions('fsolve','Display','off','FunctionTolerance',1e-14));
-initial=z(1:9);
-end
-
-function z=equilibrium(p,basis,v,options)
-residual=@(z)[output(p,z(1:9))-v;z(9)];
-w=fsolve(@(w)residual(basis*w),zeros(4,1),options);
-z=basis*w;
-if norm(residual(z))>=1e-6
-    % Seed off-trim cases with the requested body velocity and raw yaw.
-    velocityAndYaw=basis([1 5 2 9],:);
-    guess=velocityAndYaw\[dubins_body_rotation(p.euler_0).'*v-p.V_0;0];
-    options.OptimalityTolerance=1e-13;
-    options.StepTolerance=1e-13;
-    w=fsolve(@(w)residual(basis*w),guess,options);
-    z=basis*w;
-end
-assert(norm(residual(z))<1e-6,'Unable to trim the LPV plant at the requested ground speed.');
+initial=dubins_entry_trim(p,velocity/portScale);
 end
 
 function v=output(p,x)
