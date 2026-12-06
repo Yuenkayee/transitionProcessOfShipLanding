@@ -60,7 +60,11 @@ shared_action() {
     if [[ "$action" == deps && "$machine" == Linux ]]; then
         install_ubuntu_packages tmux python3-venv
         if [[ ! -x "$venv/bin/python" ]]; then "$python_bin" -m venv --system-site-packages "$venv"; fi
-        "$venv/bin/python" -m pip install "matlabengine==$version.*"
+        # 该环境可读取 Ubuntu 的系统包。固定构建工具，使 setuptools 使用
+        # 支持 strip_trailing_zero 的 packaging，并让 Engine 的构建沿用这组版本。
+        "$venv/bin/python" -m pip install --only-binary=:all: \
+            'setuptools==75.8.2' 'packaging==24.2' 'wheel==0.45.1'
+        "$venv/bin/python" -m pip install --no-build-isolation "matlabengine==$version.*"
     fi
     if [[ -x "$venv/bin/python" ]]; then python_bin="$venv/bin/python"; fi
     check_python

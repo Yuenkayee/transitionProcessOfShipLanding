@@ -65,6 +65,8 @@ export MATLAB_BIN="$HOME/.local/MATLAB/R2024b/bin/matlab"
 ./scripts/transition_batch.sh shared start --jobs 2
 ```
 
+如果旧版脚本在 `Getting requirements to build wheel` 阶段报告 `canonicalize_version() got an unexpected keyword argument 'strip_trailing_zero'`，请同步修订后的脚本并重新执行 `shared deps`。它会在已有的 Engine 虚拟环境中安装相互兼容的构建工具，并使用这些版本构建 Engine。随后运行 `shared check`，即使此时还未登录任何 MATLAB 会话，也应显示“本机 tmux 和 MATLAB Engine 可用”。
+
 启动命令创建两个独立的 tmux 登录终端，以 `-licmode online -nodisplay` 启动 MATLAB。依次执行下面两条命令。在每个终端按 MathWorks 提示完成认证，等到显示“共享会话 … 已就绪”，先按 `Ctrl-b`，松开后再按 `d`，即可分离并保留 MATLAB 进程。再次执行 `shared start` 会复用同名终端。采用其他许可配置时，可在首次创建时指定 `--licmode onlinelicensing` 或 `--licmode default`。
 
 ```bash
