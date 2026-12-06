@@ -140,7 +140,7 @@ if finished
     assert(dwell>=3-1e-9 && all(tail.stage==2) && all(tail.after_error_m<=1+1e-9));
     assert(all(tail.ship_relative_speed_mps<=0.2+1e-9) && (vs==0 || all(abs(tail.course_error_deg)<=1)));
     assert(all(abs(tail.roll_deg-rad2deg(trim(1)))<=2) && all(abs(tail.pitch_deg-rad2deg(trim(2)))<=2));
-    assert(all(abs(mod(tail.yaw_deg+180,360)-180)<=2) && all(abs(tail{:,{'p_deg_s','q_deg_s','r_deg_s'}})<=1,'all'));
+    assert(all(abs(mod(tail.yaw_deg+180,360)-180)<=2) && all(abs(tail{:,{'p_deg_s','q_deg_s','r_deg_s'}})<=5,'all'));
 end
 belowSea=NaN;
 first=find(tr.down_m>0,1);

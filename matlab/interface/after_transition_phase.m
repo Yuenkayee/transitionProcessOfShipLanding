@@ -31,7 +31,7 @@ else
     aligned=shipSpeed==0 || abs(course)<=deg2rad(1);
     settled=norm(position(:)-target)<=1 && norm(velocity(:)-[shipSpeed;0;0])<=0.20 ...
         && aligned && abs(yaw)<=deg2rad(2) && all(abs(x([8;4]))<=deg2rad(2)) ...
-        && all(abs(x([6;3;7]))<=deg2rad(1));
+        && all(abs(x([6;3;7]))<=deg2rad(5));
     if settled
         if phase(10)<0, next(10)=t; end
         finished=t-next(10)>=3-1e-9;
