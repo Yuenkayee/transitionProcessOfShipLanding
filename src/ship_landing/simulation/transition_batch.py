@@ -12,10 +12,12 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -101,7 +103,7 @@ def fingerprint():
     ]:
         paths.extend(sorted((ROOT / parent).rglob("*.m")))
     for path in paths:
-        if path.name == "transition_dependencies.m":
+        if path.name in ("transition_dependencies.m", "transition_shared_worker.m"):
             continue
         digest.update(str(path.relative_to(ROOT)).encode())
         digest.update(path.read_bytes())
@@ -122,7 +124,7 @@ def archive_status(folder, c):
     return None
 
 
-def run(folder, jobs, mode, count, matlab):
+def run(folder, jobs, mode, count, matlab, shared=False):
     manifest = folder / "运行计划.json"
     plan = {"模式": mode, "模型与程序摘要": fingerprint(), "算例": jobs}
     if manifest.exists() and json.loads(manifest.read_text()) != plan:
@@ -176,8 +178,21 @@ def run(folder, jobs, mode, count, matlab):
             with lock:
                 if cancel.is_set():
                     return
+                if shared:
+                    name = names[index - 1]
+                    log(f"分片 {index} 连接共享会话 {name}")
+                    command = [
+                        sys.executable,
+                        "-u",
+                        "-m",
+                        "ship_landing.simulation.transition_sessions",
+                        "worker",
+                        name,
+                    ]
+                else:
+                    command = [matlab, "-singleCompThread", "-batch", expr]
                 proc = subprocess.Popen(
-                    [matlab, "-singleCompThread", "-batch", expr],
+                    command,
                     cwd=dest,
                     env=environment,
                     stdout=subprocess.PIPE,
@@ -211,6 +226,7 @@ def run(folder, jobs, mode, count, matlab):
                 rc = proc.wait()
                 if rc:
                     log(f"进程 {index} 退出码 {rc}，详情见 {raw_log.name}")
+                return rc
             finally:
                 if proc.poll() is None:
                     os.killpg(proc.pid, signal.SIGTERM)
@@ -219,16 +235,28 @@ def run(folder, jobs, mode, count, matlab):
                     processes.discard(proc)
 
     count = min(count, len(pending))
+    failed_workers = 0
     log(f"{mode}，计划 {len(jobs)} 个，已归档 {done} 个，本次并发 {count}，目录 {folder}")
     if count:
+        lease = nullcontext()
+        if shared:
+            from ship_landing.simulation.transition_sessions import (
+                reserve,
+                session_names,
+            )
+
+            names = session_names(count)
+            lease = reserve(names)
         with (
+            lease,
             tempfile.TemporaryDirectory(prefix="计算缓存-", dir=folder) as tmp,
             ThreadPoolExecutor(count) as pool,
         ):
             futures = [pool.submit(worker, i + 1, pending[i::count], Path(tmp)) for i in range(count)]
             try:
                 for future in futures:
-                    future.result()
+                    if future.result():
+                        failed_workers += 1
             except BaseException:
                 cancel.set()
                 with lock:
@@ -239,24 +267,38 @@ def run(folder, jobs, mode, count, matlab):
     from ship_landing.analysis.transition_report import report
 
     invalid = report(folder, jobs, mode)
-    log(f"图表已生成，无效或缺失算例 {invalid} 个。")
-    return int(invalid > 0)
+    log(f"图表已生成，无效或缺失算例 {invalid} 个，异常退出进程 {failed_workers} 个。")
+    return int(bool(invalid or failed_workers))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("trial", "run", "report"))
     parser.add_argument(
-        "--jobs", "-j", type=int, default=min(4, os.cpu_count() or 1), help="并发 MATLAB 进程数"
+        "--jobs", "-j", type=int, help="并发 MATLAB 进程数"
     )
     parser.add_argument("--out", type=Path, help="运行目录，指定已有目录可续跑")
+    parser.add_argument("--shared", action="store_true", help="连接已登录的 tmux 共享会话")
+    parser.add_argument("--detach", action="store_true", help="在独立 tmux 调度终端运行共享会话批次")
     args = parser.parse_args()
+    if args.jobs is None:
+        args.jobs = 2 if args.shared else min(4, os.cpu_count() or 1)
     if args.jobs < 1:
         parser.error("并发数至少为1")
     if args.action == "report" and not args.out:
         parser.error("重新生成图表需要 --out 指定运行目录")
     mode = "试运行" if args.action == "trial" else "正式测试"
     folder = (args.out or ROOT / "runs/transition" / f"{mode}_{dt.datetime.now():%Y%m%d_%H%M%S}").resolve()
+    if args.detach:
+        if not args.shared or args.action == "report":
+            parser.error("--detach 适用于共享会话的试运行和正式测试")
+        from ship_landing.simulation.transition_sessions import detach_batch
+
+        try:
+            detach_batch(args.action, args.jobs, folder)
+        except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+            parser.exit(1, f"{exc}\n")
+        return 0
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / ".运行锁").open("a") as lock:
         try:
@@ -269,14 +311,17 @@ def main():
             plan = json.loads((folder / "运行计划.json").read_text())
             return int(report(folder, plan["算例"], plan["模式"]) > 0)
         matlab = shutil.which(os.environ.get("MATLAB_BIN", "matlab"))
-        if not matlab:
+        if not args.shared and not matlab:
             parser.error("找不到 MATLAB，请执行 deps 或设置 MATLAB_BIN")
 
         def stop(signum, frame):
             raise KeyboardInterrupt
 
         signal.signal(signal.SIGTERM, stop)
-        return run(folder, make_plan(args.action == "trial"), mode, args.jobs, matlab)
+        try:
+            return run(folder, make_plan(args.action == "trial"), mode, args.jobs, matlab, args.shared)
+        except RuntimeError as exc:
+            parser.exit(1, f"{exc}\n")
 
 
 if __name__ == "__main__":

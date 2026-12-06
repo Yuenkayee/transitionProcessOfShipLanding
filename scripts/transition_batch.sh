@@ -18,24 +18,63 @@ check_matlab() {
     [[ -n "$MATLAB_BIN" ]] || { echo '找不到 MATLAB，可执行 deps 安装或设置 MATLAB_BIN。' >&2; return 40; }
     "$MATLAB_BIN" -singleCompThread -batch "addpath(fullfile(getenv('TRANSITION_REPO'),'matlab','interface','batch')); try, transition_dependencies; catch ME, disp(getReport(ME,'extended','hyperlinks','off')); if strcmp(ME.identifier,'batch:MissingProduct'), exit(40); end; exit(1); end"
 }
+install_ubuntu_packages() {
+    local packages missing pkg elevate
+    packages=(python3 python3-numpy python3-scipy python3-matplotlib fonts-noto-cjk fontconfig
+              curl ca-certificates build-essential unzip procps
+              libxt6 libxmu6 libxi6 libxrender1 libgl1 libglu1-mesa libxext6 libnss3 libasound2
+              libxrandr2 libxtst6 libxfixes3 libxft2 libxinerama1 libxcomposite1 libxcursor1
+              libxdamage1 libxkbcommon-x11-0 libgbm1 libcups2 libgfortran5 "$@")
+    missing=()
+    for pkg in "${packages[@]}"; do
+        [[ "$(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null || true)" == installed ]] || missing+=("$pkg")
+    done
+    if (( ${#missing[@]} )); then
+        elevate=()
+        if (( EUID )); then elevate=(sudo); fi
+        "${elevate[@]}" apt-get update
+        "${elevate[@]}" apt-get install -y --no-install-recommends "${missing[@]}"
+    fi
+}
+# 共享会话先在终端登录，安装/检查 Python 依赖时不能触发 matlab -batch。
+shared_action() {
+    local action=${1:-help}
+    if (( $# )); then shift; fi
+    case "$action" in
+        deps|check|start|trial|run) ;;
+        *) echo '用法：scripts/transition_batch.sh shared {deps|check|start|trial|run} [--jobs 并发数] [--out 目录]'
+           [[ "$action" == help || "$action" == --help ]]; return ;;
+    esac
+    local root exe version venv machine
+    exe=$(command -v "$matlab_bin") || { echo '请通过 MATLAB_BIN 指定已安装的 MATLAB 可执行文件。' >&2; return 1; }
+    root=$("$python_bin" -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve().parents[1])' "$exe")
+    [[ -r "$root/VersionInfo.xml" ]] || { echo '请将 MATLAB_BIN 指向安装目录的 bin/matlab。' >&2; return 1; }
+    export MATLAB_BIN="$exe"
+    version=$(sed -n 's:.*<version>\([0-9]*\.[0-9]*\)\..*:\1:p' "$root/VersionInfo.xml")
+    [[ "$version" =~ ^[0-9]+\.[0-9]+$ ]] || { echo '无法识别 MATLAB Engine 版本。' >&2; return 1; }
+    machine=$(uname -s)
+    if [[ "$machine" == Linux ]]; then
+        export LD_LIBRARY_PATH="$root/bin/glnxa64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
+    venv="${XDG_CACHE_HOME:-$HOME/.cache}/ship-landing/engine-$version"
+    if [[ "$action" == deps && "$machine" == Linux ]]; then
+        install_ubuntu_packages tmux python3-venv
+        if [[ ! -x "$venv/bin/python" ]]; then "$python_bin" -m venv --system-site-packages "$venv"; fi
+        "$venv/bin/python" -m pip install "matlabengine==$version.*"
+    fi
+    if [[ -x "$venv/bin/python" ]]; then python_bin="$venv/bin/python"; fi
+    check_python
+    case "$action" in
+        deps) "$python_bin" -m ship_landing.simulation.transition_sessions check ;;
+        check|start) "$python_bin" -m ship_landing.simulation.transition_sessions "$action" "$@" ;;
+        trial|run) exec "$python_bin" -m ship_landing.simulation.transition_batch "$action" --shared "$@" ;;
+    esac
+}
 case "${1:-help}" in
+    shared) shift; shared_action "$@" ;;
     deps)
         if [[ "$(uname -s)" == Linux ]]; then
-            packages=(python3 python3-numpy python3-scipy python3-matplotlib fonts-noto-cjk fontconfig
-                      curl ca-certificates build-essential unzip procps
-                      libxt6 libxmu6 libxi6 libxrender1 libgl1 libglu1-mesa libxext6 libnss3 libasound2
-                      libxrandr2 libxtst6 libxfixes3 libxft2 libxinerama1 libxcomposite1 libxcursor1
-                      libxdamage1 libxkbcommon-x11-0 libgbm1 libcups2 libgfortran5)
-            missing=()
-            for pkg in "${packages[@]}"; do
-                [[ "$(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null || true)" == installed ]] || missing+=("$pkg")
-            done
-            if (( ${#missing[@]} )); then
-                elevate=()
-                if (( EUID )); then elevate=(sudo); fi
-                "${elevate[@]}" apt-get update
-                "${elevate[@]}" apt-get install -y --no-install-recommends "${missing[@]}"
-            fi
+            install_ubuntu_packages
             code=0
             check_matlab || code=$?
             if (( code != 0 && code != 40 )); then exit "$code"; fi
@@ -67,6 +106,6 @@ case "${1:-help}" in
         action=$1; shift
         check_python
         exec "$python_bin" -m ship_landing.simulation.transition_batch "$action" "$@" ;;
-    *) echo '用法：scripts/transition_batch.sh {deps|check|trial|run|report} [--jobs 并发数] [--out 运行目录]'
+    *) echo '用法：scripts/transition_batch.sh {deps|check|trial|run|report|shared} [--jobs 并发数] [--out 运行目录]'
        [[ "${1:-help}" == help || "${1:-}" == --help ]] ;;
 esac

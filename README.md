@@ -54,6 +54,41 @@ MAT 文件中的 `plan` 是三段解析路径，`points` 是含末端延长段�
 
 到达任务时限属于可统计的飞行结局。启动、端口或日志校验异常单列为无效，脚本输出已有数据的图表并返回非零状态，同目录再运行时补算。图表汇总按入场条件和种子配对，正式测试按扰动编号进行 5000 次成簇重抽样；试运行只有一个扰动编号，区间列显示为缺测。
 
+#### 用 tmux 手动登录并共享 MATLAB 会话
+
+适用于 MATLAB 需要交互式账号登录的服务器。登录、依赖检查和调度在同一台服务器、同一 Linux 用户下执行。在仓库根目录指定已安装的 MATLAB，并安装 Ubuntu 软件包和匹配发行版的 Python Engine。R2024b 可使用 Ubuntu 22.04 自带的 Python 3.10。Engine 安装在用户缓存目录下的虚拟环境。第一次检查验证 tmux、Engine、绘图依赖和中文字体，逐会话的工具箱许可在登录后检查。
+
+```bash
+export MATLAB_BIN="$HOME/.local/MATLAB/R2024b/bin/matlab"
+./scripts/transition_batch.sh shared deps
+./scripts/transition_batch.sh shared check
+./scripts/transition_batch.sh shared start --jobs 2
+```
+
+启动命令创建两个独立的 tmux 登录终端，以 `-licmode online -nodisplay` 启动 MATLAB。依次执行下面两条命令。在每个终端按 MathWorks 提示完成认证，等到显示“共享会话 … 已就绪”，先按 `Ctrl-b`，松开后再按 `d`，即可分离并保留 MATLAB 进程。再次执行 `shared start` 会复用同名终端。采用其他许可配置时，可在首次创建时指定 `--licmode onlinelicensing` 或 `--licmode default`。
+
+```bash
+tmux attach -t ship_transition_001
+tmux attach -t ship_transition_002
+```
+
+登录后先检查指定会话，再提交预测试。调度器通过 MATLAB Engine 按名称连接各个进程，每个进程处理一个分片。调度器遇到尚未共享或已被另一批次占用的会话时会报告名称。账号及口令只在 MathWorks 登录流程中输入。并发数受实际许可与内存限制。
+
+```bash
+./scripts/transition_batch.sh shared check --jobs 2
+./scripts/transition_batch.sh shared trial --jobs 2 --detach --out runs/transition/tmux_trial
+tail -f runs/transition/tmux_trial/日志/调度终端.log
+```
+
+预测试日志显示“调度结束，退出码 0”后，可用同一组会话提交正式测试。`--detach` 为调度器单独创建 tmux 终端（预测试为 `ship_batch_trial`，正式测试为 `ship_batch_run`），SSH 断开后仍会接收进度、保存校验摘要并生成图表。省略该选项可在当前终端前台调度。两种方式均沿用上表的归档和断点续跑机制。
+
+```bash
+./scripts/transition_batch.sh shared run --jobs 2 --detach --out runs/transition/tmux_formal
+tail -f runs/transition/tmux_formal/日志/调度终端.log
+```
+
+增大并发数时，再次执行 `shared start --jobs N`，登录新增的终端，并在检查和测试命令中使用相同的 `--jobs N`。批次结束后可直接复用这些专用会话。全部任务结束后，进入各会话，在 MATLAB 提示符输入 `exit` 以退出并释放许可证。
+
 运行 `./scripts/project.sh routes` 生成 `runs/route_demo/waypoints.csv` 和同图叠加的 `routes.svg`。示例固定随机种子 20261201，从正北起均匀抽取水平方位角，再转换为三维 `angle_ship`：绝对值为舰到机矢量与正北的夹角，符号区分东（正）、西（负）。R 为三维斜距；舰船初始中心为海面原点，示例初始机高等于目标高度 50 m。两段分别按三维长度等分，各自选择使实际间距最接近 `delta_wayPoint`（默认 50 m）的正整数等分数。A₁ 只输出一次，第二段中间点依次命名为 `A_11`、`A_12` 等。输出时间均相对初始时刻，位置采用 NED 米制坐标。
 ### 锐角预处理
 
