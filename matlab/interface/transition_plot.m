@@ -24,13 +24,17 @@ ws = get_param(mdl,'ModelWorkspace');
 planned = getVariable(ws,'plannedNED');
 reference = getVariable(ws,'referenceNED');
 initial = getVariable(ws,'initialPosition');
+after = getVariable(ws,'afterTarget');
+shipSpeed = getVariable(ws,'dubinsShipSpeed');
 sortie = get_param([mdl '/Flight plan'],'Sortie');
 tag = ['trajectory_' mdl];
 fig = findall(groot,'Type','figure','Tag',tag);
 position = zeros(3,1024);
 count = 0;
 lastTime = -inf;
+seaTime = NaN;
 curves = gobjects(1,2);
+targets = gobjects(1,2);
 heading = gobjects(1);
 makeFigure();
 render('运行中');
@@ -39,7 +43,7 @@ run.listener = add_exec_event_listener([mdl '/NED position'],'PostOutputs',@samp
 run.finish = @finish;
 
     function sample(block,~)
-        if ~block.IsMajorTimeStep || block.CurrentTime <= lastTime
+        if ~isnan(seaTime) || ~block.IsMajorTimeStep || block.CurrentTime <= lastTime
             return
         end
         count = count + 1;
@@ -48,7 +52,12 @@ run.finish = @finish;
         end
         position(:,count) = block.OutputPort(1).Data(:);
         lastTime = block.CurrentTime;
-        % Keep every solver sample. Only repaint at an interactive rate.
+        if count>1 && position(3,count)>=0
+            % Show the flight up to the first crossing. Raw solver logs continue.
+            seaTime=lastTime;
+            prev=position(:,count-1);curr=position(:,count);
+            position(:,count)=prev-prev(3)/(curr(3)-prev(3))*(curr-prev);
+        end
         if isgraphics(fig) && (count == 2 || toc(lastDraw) >= 0.1)
             render('运行中');
             lastDraw = tic;
@@ -77,8 +86,6 @@ run.finish = @finish;
         for k = 1:2
             ax = nexttile(tiles);
             hold(ax,'on');
-            raw = routeLine(ax,planned,k==2,'--',...
-                'Color',[0.45 0.48 0.51],'LineWidth',1.4);
             ref = routeLine(ax,reference,k==2,'-',...
                 'Color',[0.13 0.40 0.68],'LineWidth',1.3);
             pts = routeLine(ax,planned,k==2,'o',...
@@ -86,6 +93,8 @@ run.finish = @finish;
             curves(k) = routeLine(ax,initial,k==2,'-',...
                 'Tag','actualTrajectory','Color',[0.82 0.29 0.11],'LineWidth',1.8,...
                 'Marker','.','MarkerSize',14,'MarkerIndices',1);
+            targets(k) = routeLine(ax,[-after(1);0;-after(2)],k==2,'p',...
+                'MarkerFaceColor',[0.98 0.77 0.25],'Color',[0.30 0.24 0.12],'MarkerSize',10);
             grid(ax,'on');
             xlabel(ax,'东 E (m)'); ylabel(ax,'北 N (m)');
             if k == 1
@@ -98,8 +107,8 @@ run.finish = @finish;
                 title(ax,'三维航迹');
             end
         end
-        key = legend(ax,[pts raw ref curves(2)],...
-            {'离散航路点','原始规划路径','预处理参考路径','实际航迹'},'Orientation','horizontal');
+        key = legend(ax,[pts ref curves(2) targets(2)],...
+            {'动作切换点','Dubins 规划航迹','实际航迹','AfterTransition 移动目标'},'Orientation','horizontal');
         key.Layout.Tile = 'south';
     end
 
@@ -108,7 +117,9 @@ run.finish = @finish;
             set(curves,'XData',position(2,1:count),'YData',position(1,1:count),...
                 'MarkerIndices',count);
             curves(2).ZData = -position(3,1:count);
+            set(targets,'YData',shipSpeed*lastTime-after(1));
         end
+        if ~isnan(seaTime), status='首次越过海面'; end
         heading.String = sprintf('架次 %s · %s · %.2f s',sortie,status,max(0,lastTime));
         drawnow limitrate;
     end

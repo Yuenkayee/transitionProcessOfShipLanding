@@ -7,7 +7,7 @@
 | --- | --- |
 | `src/ship_landing/algorithms/` | 按路径构造 → 路径预处理 → 制导划分模块。 |
 | `src/ship_landing/adapters/` | 隔离 Python 与 MATLAB 之间的会话和数据转换。 |
-| `matlab/model/`、`matlab/interface/` | 分别存放动力学、内环、海况模型及其对外调用接口。当前未导入模型。 |
+| `matlab/model/`、`matlab/interface/` | 分别存放动力学、内环、海况模型及其对外调用接口。 |
 | `configs/plans/`、`src/ship_landing/simulation/` | 批量计划、并发调度、单算例闭环和记录。 |
 | `runs/`、`src/ship_landing/analysis/` | 运行产物与分析代码分开。约定每批使用独立目录，每个算例独立写日志和轨迹，批次汇总另存。 |
 | `external/code/`、`external/docs/` | 分别存放可调用的第三方代码和参考文档，导入时记录来源、版本和许可。 |
@@ -15,7 +15,7 @@
 
 ## 服务器入口
 
-先配置 Bash、uv 和满足 `pyproject.toml` 要求的 Python。当前只用标准库；MATLAB 及其许可证由服务器单独配置，待确定模型版本后再选择 Python 桥接依赖。
+先配置 Bash、uv 和满足 `pyproject.toml` 要求的 Python。基础示例使用 Python 标准库。第 5.1 节的正式模型试验另有 MATLAB 和绘图依赖，安装方式见下文。
 
 ```bash
 ./scripts/project.sh install  # 按 uv.lock 同步 .venv，安装缺失的 Python 依赖
@@ -23,7 +23,36 @@
 ./scripts/project.sh plan configs/plans/example.json  # 检查 JSON 语法并预览，不启动仿真
 ```
 
-依赖变更时，编辑 `pyproject.toml`，运行 `./scripts/project.sh lock`，并将 `uv.lock` 一起纳入版本管理。`simulate` 和 `analyze` 是后续开发入口，当前调用会明确报未实现，不产生仿真结果。
+依赖变更时，编辑 `pyproject.toml`，运行 `./scripts/project.sh lock`，并将 `uv.lock` 一起纳入版本管理。`simulate` 和 `analyze` 分别转入以下正式测试和报告入口。
+
+### 第 5.1 节过渡阶段批量试验（Ubuntu 22.04 x86-64）
+
+在仓库根目录执行以下命令。依赖安装使用 Ubuntu 软件包和 MathWorks 官方产品安装器（MPM）。服务器需具备能同时运行所选进程数的 MATLAB、Simulink、Navigation、Optimization、Control System 和 Robust Control Toolbox 许可证。可通过 `MATLAB_BIN` 指定现有可执行文件，通过 `MLM_LICENSE_FILE` 指定网络许可证服务器。首次安装默认写入 `~/.local/MATLAB/R2024b`，可用 `MATLAB_INSTALL_DIR` 指定其他位置。
+
+```bash
+./scripts/transition_batch.sh deps
+./scripts/transition_batch.sh check
+./scripts/transition_batch.sh trial --jobs 2 --out runs/transition/trial
+./scripts/transition_batch.sh run --jobs 8 --out runs/transition/formal
+./scripts/transition_batch.sh report --out runs/transition/formal
+```
+
+`--jobs` 指独立 MATLAB 进程数，默认取系统 CPU 数和 4 的较小值。每个进程从正式 SLX 建立私有副本，复用已加载的模型，并使用单计算线程和独立编译缓存。进程结束后清理临时副本和缓存。中断后用原命令和原目录继续，程序核对架次文件的大小及 SHA-256 摘要并补算缺失或无效的记录。数值模型或试验清单改变时使用新的目录。
+
+主试验包含 864 架次，参数专项包含 648 架次，共用 24 条名义工况记录，实际运行 1488 个算例。试运行从正式清单取出 12 个算例，包含两档风速、三种方法、名义半径和一个半径变更。方法A使用六类 Dubins 候选及解析路径制导，方法B使用同一规划、约 50 米航路点和 60 米前视距离的三维 L1 制导，方法C仅使用四类含直线段的 Dubins 候选。三种方法均使用 H∞ 正式内环和同一捕获、减速、追近逻辑。批量配置仅写入各进程的内存模型。
+
+五级、六级海况对应 CETI 的 `Uinf` 为 12、15 米/秒，`sigma_w` 为 3 米/秒。带限白噪声块的功率 `Cov=1.0`，采样周期为 0.02 秒，种子为 5101 至 5112。Simulink 对该块按功率谱密度取样，离散输出的理论方差为 `1/0.02=50`。试验将原始输出直接送给 CETI。每架次保存噪声样本、四通道等效扰动及实际输入，汇总时核对配对场景的共同时间窗。
+
+| 运行目录内的内容 | 用途 |
+| --- | --- |
+| `试验清单.csv`、`运行计划.json` | 中文工况表、主试验与专项归属、模型与代码摘要 |
+| `架次/编号.mat`、`架次/编号.json` | 压缩 MAT v7 全精度记录和校验摘要。每个物理算例只保存一次 |
+| `日志/进度.log`、`日志/*.log.gz` | 批次进度、各进程历次运行的完整原始输出和异常信息 |
+| `图表/` | 图 5.1-4 至图 5.1-8、表 5.1-1 和表 5.1-2 的 CSV 及可打印的 HTML 三线表，另附逐架次指标、分层配对与复位记录 |
+
+MAT 文件中的 `plan` 是三段解析路径，`points` 是含末端延长段的 L1 参考点。`trace` 按模型原始信号名保留采样值，`time` 是公共时间轴，例外时间轴保存在 `clocks`。`channels` 对应信号来源模块和端口。内容完全相同的数组通过 `aliases` 引用已保存数组，例如 `trace.(aliases.(信号名))`。方法B的实际下发速度读 `issued_mps`，原 Dubins 模块的输出仍作为独立记录保留。输入参数、初始配平、CETI 配置和求解器诊断均随架次归档。
+
+到达任务时限属于可统计的飞行结局。启动、端口或日志校验异常单列为无效，脚本输出已有数据的图表并返回非零状态，同目录再运行时补算。图表汇总按入场条件和种子配对，正式测试按扰动编号进行 5000 次成簇重抽样；试运行只有一个扰动编号，区间列显示为缺测。
 
 运行 `./scripts/project.sh routes` 生成 `runs/route_demo/waypoints.csv` 和同图叠加的 `routes.svg`。示例固定随机种子 20261201，从正北起均匀抽取水平方位角，再转换为三维 `angle_ship`：绝对值为舰到机矢量与正北的夹角，符号区分东（正）、西（负）。R 为三维斜距；舰船初始中心为海面原点，示例初始机高等于目标高度 50 m。两段分别按三维长度等分，各自选择使实际间距最接近 `delta_wayPoint`（默认 50 m）的正整数等分数。A₁ 只输出一次，第二段中间点依次命名为 `A_11`、`A_12` 等。输出时间均相对初始时刻，位置采用 NED 米制坐标。
 ### 锐角预处理
@@ -49,15 +78,38 @@ load_ned = tracker.step(current_position, current_velocity)  # 每周期调用�
 
 `runs/guidance_demo/case_01/` 至 `case_03/` 各有一张 `tracking.svg`（等比例平面与高度剖面，叠加原始规划、预处理参考、闭环轨迹），以及路径和逐步状态/过载 CSV。`runs/guidance_demo/summary.csv` 汇总到达状态、时间、终点误差和三维路径误差；路径误差取到预处理后折线最近点的距离，不是同时间戳的位置差。
 
-### 在 Simulink 界面运行整个闭环
+### 在 Simulink 界面运行 Dubins 闭环
 
-在 MATLAB R2024b 中打开 `matlab/model/inner_loop/simu/Close_Loop_transition.slx`，双击顶层 **Flight plan**，选择架次，然后点击 **Run**。架次 1、2、3 的初始水平方位与规划高度依次为 −20° / 50 m、8° / 75 m、24° / 100 m。模型从自身位置查找仓库内的配平数据、MATLAB 类和初始化函数。首次编译和内环控制器综合可能需要一些时间。
+在 MATLAB R2024b 打开 `matlab/model/inner_loop/simu/Close_Loop_transition.slx`，双击 **Flight plan** 选择架次并设置下列参数。模型使用 Navigation Toolbox 的 `dubinsConnection`、Optimization Toolbox 的 `fsolve`、Control System Toolbox 及 Robust Control Toolbox 的 H∞ 综合，以及 Simulink。
 
-在 **Normal** 模式下，仿真开始时自动打开“过渡阶段航迹”窗口。左图俯视东、北坐标，右图显示三维航迹，高度取 NED 地向坐标的相反数。两图叠加原始离散航路点、原始规划折线、预处理参考路径和实际航迹；橙色实点标记当前机位。仿真结束或点击 **Stop** 后，窗口保留截至停止时刻的完整航迹。切换架次再运行，窗口会重新绘制。
+| 参数 | 默认值 | 含义 |
+| --- | ---: | --- |
+| `r_dubins` | 300 m | 左、右圆弧的半径，100 节时相当于约 42.0° 的协调转弯坡度 |
+| `d_dubins` | 150 m | 到达时刻舰船正南的水平距离 |
+| `d_afterTransition` | 95 m | 稳定跟舰点到舰船正南的距离，取值在 0 和 `d_dubins` 之间 |
+| `h_afterTransition` | 50 m | 稳定跟舰点的海面高度，NED 的 D 坐标为其负值 |
+| `v_heli` | 100 kt | 改平及 Dubins 段的速度指令模长 |
+| `EntryAttitude` | Course aligned | 进场实际偏航角等于水平航迹角 `atan2(v_E,v_N)`。滚转、俯仰与机体速度由前飞配平确定。Historical 和 Forward trim 保留为旧算例对照 |
+| `v_ship` | 30 kt | 舰船沿正北的恒速，要求小于直升机速率 |
 
-运行时在模型工作区生成原始与预处理航路 `plannedNED`、`referenceNED`（3×点数，米）。定步长 `ode4` 每 0.02 s 推进动力学，L1 以同一周期更新过载和终点判断。模型工作区的 `commandPeriod` 为 0.5 s（2 Hz）。恒速转向模块按此周期采样 L1 过载，用 0.5 s 积分得到下一拍的速度指令。内环从首段初速开始，在相邻指令时刻之间保持同一组 NED 速度分量。内环端口输入、输出均为节。点击 **Simulation Data Inspector**，可对比 `velocity_command_kn`、`velocity_feedback_kn`，查看 `position_NED_m`、`load_NED_g` 和参考点进度 `rp_index_fraction`。同一组信号也保存在仿真输出 `out.logsout` 中。模型在进入末段的 2 m 终点球或达到 180 s 时停止。
+三个旧测例的实际起点相对原规划起点偏东 12 m、偏高 3 m，初始高度依次为 53、78、103 m。默认速度下完整入场 NED 速度沿用原测例。架次 2、3 带下降速度，先用 2 s 匀速改平，固定水平航迹方向，航迹倾角线性减至零。Dubins 机动从改平完成的位置开始，在该高度内完成。架次 1 直接进入等高段。
 
-### Simulink 正式内环对比
+`dubins_plan.m` 对候选到达时间计算移动目标位置，指定末端航迹正北，比较 LSL、LSR、RSL、RSR、LRL、RLR 六类曲线。若候选时间延后 Δt，可在原终端向北追加长度为 `v_ship × Δt` 的直线。因此最短几何长度扣除直升机可飞距离的差值单调递减。程序二分夹逼最早可能到达时刻，并验证路径长度、移动终点和终端方向的残差。若长度发生跳跃而未形成等式根，程序会报告无法认证该参数组合。最短性针对给定改平出口、速度、转弯半径与终端方向。
+
+**Dubins tracking** 每 0.02 s 生成 NED 速度指令，正式内环的输入、输出端口使用节。**Stern capture** 根据所选速度反馈、积分位置和九状态模型的实际姿态切换阶段。仿真持续到稳定跟舰判定成立，或达到超时上限。
+
+1. **捕获舰后点。** 自计划到达时刻起，三维舰后点误差须 ≤2 m，实测水平航迹偏北须 ≤2°，地向速率绝对值须 <0.70 m/s。超出计划 30 s 仍未捕获会以失败结束。
+2. **等高减速。** 锁定捕获时的高度和水平航迹方向，修正横向偏移和高度偏差。指令速率从捕获前的指令值 `v_heli` 平滑过渡到舰速，滤波时间常数按捕获时的实测速率计算。两级低通的初始时间常数取 `0.70 × 剩余纵向距离 / (2 × 初始相对速率)`，范围为 0.1 至 3 s。滤波尾段在 8 至 10 倍时间常数之间平滑收束。NED 内环按滤波后的指令模长计算缩放增益，指令进入原生内环时除以该增益，速度反馈用同一增益还原。默认 100 节巡航对应原生约 30 节，跟舰时恢复 1∶1。
+3. **追近移动目标。** 滤波结束且实测速度矢量与沿捕获航向的舰速之差 ≤0.25 m/s 后，追近参考切换到 `[v_ship*t − d_afterTransition, 0, −h_afterTransition]`（此式舰速使用 m/s）。以正北舰速为基准，逐轴叠加 `(2/π) × 限幅 × atan(位置误差 / 距离尺度)`。北、东、地三轴限幅分别为 3、2、1.5 m/s，距离尺度分别为 4、3、2 m，修正量在追近入口经两级 1 s 低通响应平滑接入。
+4. **稳定跟舰。** 三维位置误差 ≤1 m、相对舰船的三维速度误差 ≤0.20 m/s、航迹偏北 ≤1°（舰速为零时略去航迹角）、绝对偏航角偏北 ≤2°、滚转和俯仰相对原配平的偏差均 ≤2°，且机体系角速率 `p`、`q`、`r` 的绝对值各 ≤5°/s。所有条件连续满足 3 s 才判定完成，中途越界会重计时。捕获后的超时预算为 90 s 加上初始高度差除以 1.5 m/s、两目标纵距差除以 3 m/s。超时会以失败结束。
+
+阶段切换与停止门限位于 `matlab/interface/after_transition_phase.m`，低通响应与追近制导律位于 `matlab/interface/after_transition_command.m`。理想分支直接积分指令速度，并使用并行运行的九状态模型判定姿态；正式分支使用同一模型的实际速度与姿态。
+
+顶层 **Manual Switch** 的第 1 路为理想速度反馈，第 2 路（默认）为正式直升机反馈。正式分支内嵌从 `external/code/inner_loop/simu/HELI_CONT_V_NED.slx` 导入的 `HELI_CONT` 子系统。初始化从 `external/code/inner_loop/datas/landingParam.mat` 加载参数，使用同目录树下的模型和算法。转弯配平前馈与原固定 H∞ 的闭环修正相加，送入原九状态动力学。额外的状态输出供任务监督器读取。理想分支的姿态门限同样使用实际并行内环。
+
+运行 `./scripts/project.sh dubins` 按模型保存的入场设定运行三组理想与正式闭环，记录首帧实际偏航角、航迹角及环绕到 ±180° 的差值，并在 Course aligned 初态下验证左转一周、右转一周和直飞。运行 `./scripts/project.sh dubins Historical` 可复现原入场姿态。批处理先写入各架次的结果和状态，任何架次未达标时会返回非零退出码。目录 `runs/dubins/run_*/` 包含 `summary.csv`、`actions.csv`、各架次的 `ideal.csv`、`formal.csv` 和 `comparison.png`。汇总记录捕获、追近和完成时刻，逐步日志记录相对舰船的位置与速度误差、端口增益、姿态及角速率。对比图显示全程水平航迹、捕获后的舰后距离、高度和地速。Normal 模式下的实时与结束轨迹窗口同时标出 AfterTransition 移动目标。
+
+### L1 正式内环对比
 
 运行 `./scripts/project.sh compare-heli`。需 MATLAB/Simulink R2024b、Control System Toolbox、Robust Control Toolbox 及模型所需编译环境；可用 `MATLAB_BIN` 指定 MATLAB 可执行文件。命令先重算相同三架次的理想基线，再用 `matlab/model/inner_loop/simu/HELI_CONT_V_NED.slx` 的完整内环运行。不会用理想轨迹替代正式模型结果。
 
