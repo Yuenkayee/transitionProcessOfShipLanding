@@ -157,6 +157,8 @@ def run_shard(name):
     old_path = eng.path()
     try:
         eng.addpath(str(BATCH), nargout=0)
+        if os.environ.get("TRANSITION_SAMPLE_MEMORY") == "1":
+            print(f"MATLAB 主进程号 {int(eng.feature('getpid'))}", flush=True)
         future = eng.transition_shared_worker(
             os.getcwd(),
             os.environ["TRANSITION_MODEL"],

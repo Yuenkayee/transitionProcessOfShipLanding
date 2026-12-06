@@ -1,10 +1,30 @@
 import itertools
 import unittest
 
-from ship_landing.simulation.transition_batch import LEVELS, NOMINAL, make_plan
+from ship_landing.simulation.transition_batch import (
+    LEVELS,
+    MEMORY_TRIAL_SEEDS,
+    NOMINAL,
+    make_plan,
+)
 
 
 class TransitionPlanTest(unittest.TestCase):
+    def test_memory_trial_assigns_two_distinct_formal_cases_to_each_session(self):
+        jobs = make_plan(trial=True, trial_seeds=MEMORY_TRIAL_SEEDS)
+        formal = {c["id"]: c for c in make_plan()}
+        self.assertEqual(len({c["id"] for c in jobs}), 48)
+        self.assertTrue(all(formal[c["id"]] == c for c in jobs))
+        for index in range(24):
+            first, second = jobs[index::24]
+            self.assertEqual((first["radius"], second["radius"]), (300, 250))
+            for key in ("wind", "method", "seed"):
+                self.assertEqual(first[key], second[key])
+        self.assertEqual(
+            {(c["wind"], c["method"], c["seed"]) for c in jobs},
+            set(itertools.product((12, 15), "ABC", MEMORY_TRIAL_SEEDS)),
+        )
+
     def test_formal_pairing_and_shared_nominal_runs(self):
         jobs = make_plan()
         self.assertEqual(len({c["id"] for c in jobs}), 1488)

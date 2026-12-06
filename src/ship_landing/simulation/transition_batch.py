@@ -21,6 +21,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+MEMORY_TRIAL_SEEDS = (5102, 5105, 5108, 5111)
 NOMINAL = {"radius": 300, "speed": 100, "ship": 30, "distance": 150}
 LEVELS = {"radius": (250, 400), "speed": (90, 110), "ship": (20, 35), "distance": (130, 180)}
 LABELS = {
@@ -41,7 +42,7 @@ LABELS = {
 }
 
 
-def make_plan(trial=False):
+def make_plan(trial=False, *, trial_seeds=(5102,)):
     cases = {}
 
     def add(wind, seed, bearing, angle, height, down, method, params, batch):
@@ -77,7 +78,7 @@ def make_plan(trial=False):
             c
             for c in jobs
             if c["special"]
-            and c["seed"] == 5102
+            and c["seed"] in trial_seeds
             and all(c[k] == NOMINAL[k] for k in ("speed", "ship", "distance"))
             and c["radius"] in (250, 300)
         ]
@@ -124,7 +125,7 @@ def archive_status(folder, c):
     return None
 
 
-def run(folder, jobs, mode, count, matlab, shared=False):
+def run(folder, jobs, mode, count, matlab, shared=False, monitor_memory=False):
     manifest = folder / "运行计划.json"
     plan = {"模式": mode, "模型与程序摘要": fingerprint(), "算例": jobs}
     if manifest.exists() and json.loads(manifest.read_text()) != plan:
@@ -142,6 +143,12 @@ def run(folder, jobs, mode, count, matlab, shared=False):
     lock = threading.RLock()
     processes = set()
     cancel = threading.Event()
+    matlab_pids = {}
+    active = set()
+
+    def memory_snapshot():
+        with lock:
+            return tuple(matlab_pids.values()), len(active)
 
     def log(message):
         with lock:
@@ -172,6 +179,8 @@ def run(folder, jobs, mode, count, matlab, shared=False):
             OPENBLAS_NUM_THREADS="1",
             MKL_NUM_THREADS="1",
         )
+        if monitor_memory:
+            environment["TRANSITION_SAMPLE_MEMORY"] = "1"
         expr = "addpath(fullfile(getenv('TRANSITION_REPO'),'matlab','interface','batch')); transition_worker('任务.json',getenv('TRANSITION_OUTPUT'))"
         raw_log = folder / "日志" / f"进程{index:03d}_{time.time_ns()}.log.gz"
         with gzip.open(raw_log, "wt", encoding="utf8", compresslevel=3) as archive:
@@ -207,9 +216,18 @@ def run(folder, jobs, mode, count, matlab, shared=False):
                     archive.write(line)
                     if line.startswith(("开始算例 ", "完成算例 ")):
                         archive.flush()
-                    if line.startswith("开始算例 "):
+                    if monitor_memory and line.startswith("MATLAB 主进程号 "):
+                        with lock:
+                            matlab_pids[index] = int(line.split()[-1])
+                    elif line.startswith("开始算例 "):
+                        if monitor_memory:
+                            with lock:
+                                active.add(index)
                         log(f"进程 {index}  {line.strip()}")
                     elif line.startswith("完成算例 "):
+                        if monitor_memory:
+                            with lock:
+                                active.discard(index)
                         _, ident, status = line.strip().split(maxsplit=2)
                         mat = folder / "架次" / (ident + ".mat")
                         save_json(
@@ -233,6 +251,7 @@ def run(folder, jobs, mode, count, matlab, shared=False):
                     proc.wait()
                 with lock:
                     processes.discard(proc)
+                    active.discard(index)
 
     count = min(count, len(pending))
     failed_workers = 0
@@ -247,8 +266,14 @@ def run(folder, jobs, mode, count, matlab, shared=False):
 
             names = session_names(count)
             lease = reserve(names)
+        memory = nullcontext()
+        if monitor_memory:
+            from ship_landing.simulation.transition_memory import track_memory
+
+            memory = track_memory(folder, count, memory_snapshot, log)
         with (
             lease,
+            memory,
             tempfile.TemporaryDirectory(prefix="计算缓存-", dir=folder) as tmp,
             ThreadPoolExecutor(count) as pool,
         ):
@@ -273,7 +298,7 @@ def run(folder, jobs, mode, count, matlab, shared=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("trial", "run", "report"))
+    parser.add_argument("action", choices=("trial", "trial48", "run", "report"))
     parser.add_argument(
         "--jobs", "-j", type=int, help="并发 MATLAB 进程数"
     )
@@ -281,13 +306,18 @@ def main():
     parser.add_argument("--shared", action="store_true", help="连接已登录的 tmux 共享会话")
     parser.add_argument("--detach", action="store_true", help="在独立 tmux 调度终端运行共享会话批次")
     args = parser.parse_args()
+    memory_trial = args.action == "trial48"
+    if memory_trial and not args.shared:
+        parser.error("48 架次内存预测试使用 shared trial48 入口")
     if args.jobs is None:
         args.jobs = 2 if args.shared else min(4, os.cpu_count() or 1)
+        if memory_trial:
+            args.jobs = 24
     if args.jobs < 1:
         parser.error("并发数至少为1")
     if args.action == "report" and not args.out:
         parser.error("重新生成图表需要 --out 指定运行目录")
-    mode = "试运行" if args.action == "trial" else "正式测试"
+    mode = {"trial": "试运行", "trial48": "48架次内存预测试"}.get(args.action, "正式测试")
     folder = (args.out or ROOT / "runs/transition" / f"{mode}_{dt.datetime.now():%Y%m%d_%H%M%S}").resolve()
     if args.detach:
         if not args.shared or args.action == "report":
@@ -319,7 +349,9 @@ def main():
 
         signal.signal(signal.SIGTERM, stop)
         try:
-            return run(folder, make_plan(args.action == "trial"), mode, args.jobs, matlab, args.shared)
+            seeds = MEMORY_TRIAL_SEEDS if memory_trial else (5102,)
+            jobs = make_plan(args.action in ("trial", "trial48"), trial_seeds=seeds)
+            return run(folder, jobs, mode, args.jobs, matlab, args.shared, monitor_memory=memory_trial)
         except RuntimeError as exc:
             parser.exit(1, f"{exc}\n")
 

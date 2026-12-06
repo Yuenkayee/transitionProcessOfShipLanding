@@ -91,6 +91,17 @@ tail -f runs/transition/tmux_formal/日志/调度终端.log
 
 增大并发数时，再次执行 `shared start --jobs N`，登录新增的终端，并在检查和测试命令中使用相同的 `--jobs N`。批次结束后可直接复用这些专用会话。全部任务结束后，进入各会话，在 MATLAB 提示符输入 `exit` 以退出并释放许可证。
 
+**24 并发、48 架次的内存预测试（Ubuntu）**。已有 24 个共享会话时，使用新目录提交即可。工况取自正式清单，覆盖两档风速、三种方法、250 和 300 米两种半径，以及四个扰动编号（5102、5105、5108、5111）。首次运行给每个会话分配两个不同算例，依次执行。
+
+```bash
+out="runs/transition/memory24_$(date +%Y%m%d_%H%M%S)"
+./scripts/transition_batch.sh shared check --jobs 24 &&
+  ./scripts/transition_batch.sh shared trial48 --jobs 24 --detach --out "$out"
+tail -F "$out/日志/调度终端.log"
+```
+
+在同一终端执行 `tail -F "$out/日志/内存采样.csv"` 可查看每两秒的采样值。基线取自会话已登录、仿真分片尚未启动时。主机已用按 Linux 的 `MemTotal - MemAvailable` 计算，包括其他进程；主进程 RSS 合计只在本次全部参测 MATLAB 的数据都可读取时填写，可能重复计算共享页。日志同时记录执行算例的会话数和交换区用量。仿真结束后，调度日志汇总采样峰值和最低可用内存。复现完整负载请用新目录，同目录续跑会复用已归档的算例。
+
 运行 `./scripts/project.sh routes` 生成 `runs/route_demo/waypoints.csv` 和同图叠加的 `routes.svg`。示例固定随机种子 20261201，从正北起均匀抽取水平方位角，再转换为三维 `angle_ship`：绝对值为舰到机矢量与正北的夹角，符号区分东（正）、西（负）。R 为三维斜距；舰船初始中心为海面原点，示例初始机高等于目标高度 50 m。两段分别按三维长度等分，各自选择使实际间距最接近 `delta_wayPoint`（默认 50 m）的正整数等分数。A₁ 只输出一次，第二段中间点依次命名为 `A_11`、`A_12` 等。输出时间均相对初始时刻，位置采用 NED 米制坐标。
 ### 锐角预处理
 

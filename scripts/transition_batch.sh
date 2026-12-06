@@ -41,8 +41,8 @@ shared_action() {
     local action=${1:-help}
     if (( $# )); then shift; fi
     case "$action" in
-        deps|check|start|trial|run) ;;
-        *) echo '用法：scripts/transition_batch.sh shared {deps|check|start|trial|run} [--jobs 并发数] [--out 目录]'
+        deps|check|start|trial|trial48|run) ;;
+        *) echo '用法：scripts/transition_batch.sh shared {deps|check|start|trial|trial48|run} [--jobs 并发数] [--out 目录]'
            [[ "$action" == help || "$action" == --help ]]; return ;;
     esac
     local root exe version venv machine
@@ -71,7 +71,7 @@ shared_action() {
     case "$action" in
         deps) "$python_bin" -m ship_landing.simulation.transition_sessions check ;;
         check|start) "$python_bin" -m ship_landing.simulation.transition_sessions "$action" "$@" ;;
-        trial|run) exec "$python_bin" -m ship_landing.simulation.transition_batch "$action" --shared "$@" ;;
+        trial|trial48|run) exec "$python_bin" -m ship_landing.simulation.transition_batch "$action" --shared "$@" ;;
     esac
 }
 case "${1:-help}" in
