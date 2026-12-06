@@ -7,7 +7,7 @@
 | --- | --- |
 | `src/ship_landing/algorithms/` | 按路径构造 → 路径预处理 → 制导划分模块。 |
 | `src/ship_landing/adapters/` | 隔离 Python 与 MATLAB 之间的会话和数据转换。 |
-| `matlab/model/`、`matlab/interface/` | 分别存放动力学、内环、海况模型及其对外调用接口。当前未导入模型。 |
+| `matlab/model/`、`matlab/interface/` | 分别存放动力学、内环、海况模型及其对外调用接口。 |
 | `configs/plans/`、`src/ship_landing/simulation/` | 批量计划、并发调度、单算例闭环和记录。 |
 | `runs/`、`src/ship_landing/analysis/` | 运行产物与分析代码分开。约定每批使用独立目录，每个算例独立写日志和轨迹，批次汇总另存。 |
 | `external/code/`、`external/docs/` | 分别存放可调用的第三方代码和参考文档，导入时记录来源、版本和许可。 |
@@ -15,7 +15,7 @@
 
 ## 服务器入口
 
-先配置 Bash、uv 和满足 `pyproject.toml` 要求的 Python。当前只用标准库；MATLAB 及其许可证由服务器单独配置，待确定模型版本后再选择 Python 桥接依赖。
+先配置 Bash、uv 和满足 `pyproject.toml` 要求的 Python。基础示例使用 Python 标准库。第 5.1 节的正式模型试验另有 MATLAB 和绘图依赖，安装方式见下文。
 
 ```bash
 ./scripts/project.sh install  # 按 uv.lock 同步 .venv，安装缺失的 Python 依赖
@@ -23,7 +23,36 @@
 ./scripts/project.sh plan configs/plans/example.json  # 检查 JSON 语法并预览，不启动仿真
 ```
 
-依赖变更时，编辑 `pyproject.toml`，运行 `./scripts/project.sh lock`，并将 `uv.lock` 一起纳入版本管理。`simulate` 和 `analyze` 是后续开发入口，当前调用会明确报未实现，不产生仿真结果。
+依赖变更时，编辑 `pyproject.toml`，运行 `./scripts/project.sh lock`，并将 `uv.lock` 一起纳入版本管理。`simulate` 和 `analyze` 分别转入以下正式测试和报告入口。
+
+### 第 5.1 节过渡阶段批量试验（Ubuntu 22.04 x86-64）
+
+在仓库根目录执行以下命令。依赖安装使用 Ubuntu 软件包和 MathWorks 官方产品安装器（MPM）。服务器需具备能同时运行所选进程数的 MATLAB、Simulink、Navigation、Optimization、Control System 和 Robust Control Toolbox 许可证。可通过 `MATLAB_BIN` 指定现有可执行文件，通过 `MLM_LICENSE_FILE` 指定网络许可证服务器。首次安装默认写入 `~/.local/MATLAB/R2024b`，可用 `MATLAB_INSTALL_DIR` 指定其他位置。
+
+```bash
+./scripts/transition_batch.sh deps
+./scripts/transition_batch.sh check
+./scripts/transition_batch.sh trial --jobs 2 --out runs/transition/trial
+./scripts/transition_batch.sh run --jobs 8 --out runs/transition/formal
+./scripts/transition_batch.sh report --out runs/transition/formal
+```
+
+`--jobs` 指独立 MATLAB 进程数，默认取系统 CPU 数和 4 的较小值。每个进程从正式 SLX 建立私有副本，复用已加载的模型，并使用单计算线程和独立编译缓存。进程结束后清理临时副本和缓存。中断后用原命令和原目录继续，程序核对架次文件的大小及 SHA-256 摘要并补算缺失或无效的记录。数值模型或试验清单改变时使用新的目录。
+
+主试验包含 864 架次，参数专项包含 648 架次，共用 24 条名义工况记录，实际运行 1488 个算例。试运行从正式清单取出 12 个算例，包含两档风速、三种方法、名义半径和一个半径变更。方法A使用六类 Dubins 候选及解析路径制导，方法B使用同一规划、约 50 米航路点和 60 米前视距离的三维 L1 制导，方法C仅使用四类含直线段的 Dubins 候选。三种方法均使用 H∞ 正式内环和同一捕获、减速、追近逻辑。批量配置仅写入各进程的内存模型。
+
+五级、六级海况对应 CETI 的 `Uinf` 为 12、15 米/秒，`sigma_w` 为 3 米/秒。带限白噪声块的功率 `Cov=1.0`，采样周期为 0.02 秒，种子为 5101 至 5112。Simulink 对该块按功率谱密度取样，离散输出的理论方差为 `1/0.02=50`。试验将原始输出直接送给 CETI。每架次保存噪声样本、四通道等效扰动及实际输入，汇总时核对配对场景的共同时间窗。
+
+| 运行目录内的内容 | 用途 |
+| --- | --- |
+| `试验清单.csv`、`运行计划.json` | 中文工况表、主试验与专项归属、模型与代码摘要 |
+| `架次/编号.mat`、`架次/编号.json` | 压缩 MAT v7 全精度记录和校验摘要。每个物理算例只保存一次 |
+| `日志/进度.log`、`日志/*.log.gz` | 批次进度、各进程历次运行的完整原始输出和异常信息 |
+| `图表/` | 图 5.1-4 至图 5.1-8、表 5.1-1 和表 5.1-2 的 CSV 及可打印的 HTML 三线表，另附逐架次指标、分层配对与复位记录 |
+
+MAT 文件中的 `plan` 是三段解析路径，`points` 是含末端延长段的 L1 参考点。`trace` 按模型原始信号名保留采样值，`time` 是公共时间轴，例外时间轴保存在 `clocks`。`channels` 对应信号来源模块和端口。内容完全相同的数组通过 `aliases` 引用已保存数组，例如 `trace.(aliases.(信号名))`。方法B的实际下发速度读 `issued_mps`，原 Dubins 模块的输出仍作为独立记录保留。输入参数、初始配平、CETI 配置和求解器诊断均随架次归档。
+
+到达任务时限属于可统计的飞行结局。启动、端口或日志校验异常单列为无效，脚本输出已有数据的图表并返回非零状态，同目录再运行时补算。图表汇总按入场条件和种子配对，正式测试按扰动编号进行 5000 次成簇重抽样；试运行只有一个扰动编号，区间列显示为缺测。
 
 运行 `./scripts/project.sh routes` 生成 `runs/route_demo/waypoints.csv` 和同图叠加的 `routes.svg`。示例固定随机种子 20261201，从正北起均匀抽取水平方位角，再转换为三维 `angle_ship`：绝对值为舰到机矢量与正北的夹角，符号区分东（正）、西（负）。R 为三维斜距；舰船初始中心为海面原点，示例初始机高等于目标高度 50 m。两段分别按三维长度等分，各自选择使实际间距最接近 `delta_wayPoint`（默认 50 m）的正整数等分数。A₁ 只输出一次，第二段中间点依次命名为 `A_11`、`A_12` 等。输出时间均相对初始时刻，位置采用 NED 米制坐标。
 ### 锐角预处理

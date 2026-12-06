@@ -1,4 +1,4 @@
-function [plan,arrival] = dubins_plan(position,velocity,shipSpeed,distance,radius)
+function [plan,arrival] = dubins_plan(position,velocity,shipSpeed,distance,radius,onlyCSC)
 % NED metres, m/s. Ship starts at the origin and steams north from t=0.
 validateattributes(position,{'double'},{'column','numel',3,'finite'});
 validateattributes(velocity,{'double'},{'column','numel',3,'finite'});
@@ -18,6 +18,9 @@ start = dubins_reference(plan,entry);
 % Use east/north for x/y, so the toolbox's L and R are physical left/right.
 startPose = [start(2) start(1) pi/2-course];
 connection = dubinsConnection('MinTurningRadius',radius);
+if nargin>=6 && onlyCSC
+    connection.DisabledPathTypes={'LRL','RLR'};
+end
 goal = @(t) [0,shipSpeed*(entry+t)-distance,pi/2];
 % D(t2) <= D(t1) + shipSpeed*(t2-t1): append a straight northbound leg.
 % Thus D(t)-speed*t decreases. Bracket the first possible arrival.

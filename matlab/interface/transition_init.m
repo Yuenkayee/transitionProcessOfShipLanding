@@ -1,4 +1,4 @@
-function transition_init(mdl)
+function transition_init(mdl,scenario)
 ws=get_param(mdl,'ModelWorkspace');
 mask=[mdl '/Flight plan'];
 sortie=str2double(get_param(mask,'Sortie'));
@@ -13,18 +13,28 @@ validateattributes(afterOffset,{'double'},{'scalar','finite','positive','<',offs
 validateattributes(afterHeight,{'double'},{'scalar','finite','positive'});
 assignin(ws,'afterTarget',[afterOffset;afterHeight]);
 validateattributes(speed,{'double'},{'scalar','finite','positive'});
-% Reconstruct the original three first-leg velocities, including down speed.
-cases=[-20 50;8 75;24 100];
-bearing=deg2rad(cases(sortie,1)); h=cases(sortie,2);
-start=[sqrt(1852^2-h^2)*[cos(bearing);sin(bearing)];-h];
-oldTarget=[-500;0;-50]-start;
-v0=100*kn; vs0=30*kn;
-q=vs0*oldTarget(1);
-t=dot(oldTarget,oldTarget)/(sqrt(q*q+(v0^2-vs0^2)*dot(oldTarget,oldTarget))-q);
-leg=oldTarget+[vs0*t;0;0];
-velocity=speed*leg/norm(leg);
-position=start+[0;12;-3];
-[plan,arrival]=dubins_plan(position,velocity,shipSpeed,offset,radius);
+if nargin==2
+    bearing=deg2rad(scenario.bearing);
+    course=bearing+pi+deg2rad(scenario.offsetAngle);
+    position=[1852*cos(bearing);1852*sin(bearing);-scenario.height];
+    horizontal=sqrt(speed^2-scenario.down^2);
+    velocity=[horizontal*cos(course);horizontal*sin(course);scenario.down];
+    onlyCSC=strcmp(scenario.method,'C');
+else
+    % Reconstruct the original three first-leg velocities, including down speed.
+    cases=[-20 50;8 75;24 100];
+    bearing=deg2rad(cases(sortie,1)); h=cases(sortie,2);
+    start=[sqrt(1852^2-h^2)*[cos(bearing);sin(bearing)];-h];
+    oldTarget=[-500;0;-50]-start;
+    v0=100*kn; vs0=30*kn;
+    q=vs0*oldTarget(1);
+    t=dot(oldTarget,oldTarget)/(sqrt(q*q+(v0^2-vs0^2)*dot(oldTarget,oldTarget))-q);
+    leg=oldTarget+[vs0*t;0;0];
+    velocity=speed*leg/norm(leg);
+    position=start+[0;12;-3];
+    onlyCSC=false;
+end
+[plan,arrival]=dubins_plan(position,velocity,shipSpeed,offset,radius,onlyCSC);
 transitions=plan(6)+[0;cumsum(plan(12:14))]/speed;
 times=unique([0;transitions;linspace(0,arrival,max(2,ceil(arrival*speed/12)))']);
 curve=zeros(3,numel(times));

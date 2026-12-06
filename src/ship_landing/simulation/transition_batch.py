@@ -1,0 +1,283 @@
+"""论文过渡段批次的工况生成、分片执行及断点续跑。"""
+
+import argparse
+import csv
+import datetime as dt
+import fcntl
+import gzip
+import hashlib
+import itertools
+import json
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+NOMINAL = {"radius": 300, "speed": 100, "ship": 30, "distance": 150}
+LEVELS = {"radius": (250, 400), "speed": (90, 110), "ship": (20, 35), "distance": (130, 180)}
+LABELS = {
+    "id": "算例编号",
+    "method": "方法",
+    "wind": "来流速度（米/秒）",
+    "seed": "扰动编号",
+    "bearing": "入场方位（度）",
+    "offsetAngle": "航迹偏角（度）",
+    "height": "入场高度（米）",
+    "down": "地向速度（米/秒）",
+    "radius": "最小半径（米）",
+    "speed": "机速（节）",
+    "ship": "舰速（节）",
+    "distance": "捕获纵距（米）",
+    "main": "主试验",
+    "special": "参数专项",
+}
+
+
+def make_plan(trial=False):
+    cases = {}
+
+    def add(wind, seed, bearing, angle, height, down, method, params, batch):
+        c = dict(
+            wind=wind,
+            seed=seed,
+            bearing=bearing,
+            offsetAngle=angle,
+            height=height,
+            down=down,
+            method=method,
+            **params,
+        )
+        key = tuple(c.values())
+        if key not in cases:
+            cases[key] = dict(c, id=f"{len(cases) + 1:04d}", main=False, special=False)
+        cases[key][batch] = True
+
+    seeds = range(5101, 5113)
+    entries = [(50, 0.0), (75, 0.75), (100, 1.5)]
+    for wind, bearing, angle, seed, method in itertools.product(
+        (12, 15), (0, 90, 180, -90), (-60, 0, 60), seeds, "ABC"
+    ):
+        h, vd = entries[(seed - 5101) % 3]
+        add(wind, seed, bearing, angle, h, vd, method, NOMINAL, "main")
+    settings = [NOMINAL] + [dict(NOMINAL, **{k: v}) for k, levels in LEVELS.items() for v in levels]
+    for params, wind, seed, method in itertools.product(settings, (12, 15), seeds, "ABC"):
+        add(wind, seed, 90, 0, 75, 0.75, method, params, "special")
+    jobs = list(cases.values())
+    assert (len(jobs), sum(c["main"] for c in jobs), sum(c["special"] for c in jobs)) == (1488, 864, 648)
+    if trial:
+        jobs = [
+            c
+            for c in jobs
+            if c["special"]
+            and c["seed"] == 5102
+            and all(c[k] == NOMINAL[k] for k in ("speed", "ship", "distance"))
+            and c["radius"] in (250, 300)
+        ]
+    return jobs
+
+
+def save_json(path, obj):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf8")
+    tmp.replace(path)
+
+
+def fingerprint():
+    digest = hashlib.sha256()
+    paths = [
+        ROOT / "matlab/model/inner_loop/simu/Close_Loop_transition.slx",
+        ROOT / "external/code/inner_loop/datas/landingParam.mat",
+    ]
+    for parent in [
+        "matlab/interface",
+        "external/code/inner_loop/model",
+        "external/code/inner_loop/algorithm",
+    ]:
+        paths.extend(sorted((ROOT / parent).rglob("*.m")))
+    for path in paths:
+        if path.name == "transition_dependencies.m":
+            continue
+        digest.update(str(path.relative_to(ROOT)).encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def archive_status(folder, c):
+    f = folder / "架次" / (c["id"] + ".mat")
+    receipt = f.with_suffix(".json")
+    if not f.is_file() or not receipt.is_file():
+        return None
+    try:
+        r = json.loads(receipt.read_text())
+        if r["字节数"] == f.stat().st_size and r["摘要"] == hashlib.sha256(f.read_bytes()).hexdigest():
+            return r["状态"]
+    except (KeyError, OSError, ValueError):
+        return None
+    return None
+
+
+def run(folder, jobs, mode, count, matlab):
+    manifest = folder / "运行计划.json"
+    plan = {"模式": mode, "模型与程序摘要": fingerprint(), "算例": jobs}
+    if manifest.exists() and json.loads(manifest.read_text()) != plan:
+        raise ValueError("输出目录已有不同的运行计划或模型版本，请使用新的输出目录")
+    save_json(manifest, plan)
+    with (folder / "试验清单.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(LABELS.values())
+        for c in jobs:
+            writer.writerow([int(c[k]) if isinstance(c[k], bool) else c[k] for k in LABELS])
+    for sub in ("架次", "日志"):
+        (folder / sub).mkdir(exist_ok=True)
+    pending = [c for c in jobs if archive_status(folder, c) in (None, "无效")]
+    done = len(jobs) - len(pending)
+    lock = threading.RLock()
+    processes = set()
+    cancel = threading.Event()
+
+    def log(message):
+        with lock:
+            line = f"{dt.datetime.now():%F %T}  {message}"
+            print(line, flush=True)
+            with (folder / "日志/进度.log").open("a", encoding="utf8") as f:
+                print(line, file=f)
+
+    def worker(index, tasks, work):
+        nonlocal done
+        dest = work / f"{index:03d}"
+        dest.mkdir()
+        # Simulink may autosave a dirty model next to the SLX. Each process
+        # gets its own SLX and retains the original callback directory layout.
+        model_rel = Path("matlab/model/inner_loop/simu/Close_Loop_transition.slx")
+        local_model = dest / model_rel
+        local_model.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / model_rel, local_model)
+        (dest / "matlab/interface").symlink_to(ROOT / "matlab/interface", target_is_directory=True)
+        (dest / "external").symlink_to(ROOT / "external", target_is_directory=True)
+        save_json(dest / "任务.json", tasks)
+        environment = dict(
+            os.environ,
+            TRANSITION_REPO=str(ROOT),
+            TRANSITION_MODEL=str(local_model),
+            TRANSITION_OUTPUT=str(folder),
+            OMP_NUM_THREADS="1",
+            OPENBLAS_NUM_THREADS="1",
+            MKL_NUM_THREADS="1",
+        )
+        expr = "addpath(fullfile(getenv('TRANSITION_REPO'),'matlab','interface','batch')); transition_worker('任务.json',getenv('TRANSITION_OUTPUT'))"
+        raw_log = folder / "日志" / f"进程{index:03d}_{time.time_ns()}.log.gz"
+        with gzip.open(raw_log, "wt", encoding="utf8", compresslevel=3) as archive:
+            with lock:
+                if cancel.is_set():
+                    return
+                proc = subprocess.Popen(
+                    [matlab, "-singleCompThread", "-batch", expr],
+                    cwd=dest,
+                    env=environment,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    errors="replace",
+                    start_new_session=True,
+                )
+                processes.add(proc)
+            try:
+                for line in proc.stdout:
+                    archive.write(line)
+                    if line.startswith(("开始算例 ", "完成算例 ")):
+                        archive.flush()
+                    if line.startswith("开始算例 "):
+                        log(f"进程 {index}  {line.strip()}")
+                    elif line.startswith("完成算例 "):
+                        _, ident, status = line.strip().split(maxsplit=2)
+                        mat = folder / "架次" / (ident + ".mat")
+                        save_json(
+                            mat.with_suffix(".json"),
+                            {
+                                "状态": status,
+                                "字节数": mat.stat().st_size,
+                                "摘要": hashlib.sha256(mat.read_bytes()).hexdigest(),
+                            },
+                        )
+                        with lock:
+                            done += 1
+                            log(f"进度 {done}/{len(jobs)}  算例 {ident}  {status}")
+                rc = proc.wait()
+                if rc:
+                    log(f"进程 {index} 退出码 {rc}，详情见 {raw_log.name}")
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.wait()
+                with lock:
+                    processes.discard(proc)
+
+    count = min(count, len(pending))
+    log(f"{mode}，计划 {len(jobs)} 个，已归档 {done} 个，本次并发 {count}，目录 {folder}")
+    if count:
+        with (
+            tempfile.TemporaryDirectory(prefix="计算缓存-", dir=folder) as tmp,
+            ThreadPoolExecutor(count) as pool,
+        ):
+            futures = [pool.submit(worker, i + 1, pending[i::count], Path(tmp)) for i in range(count)]
+            try:
+                for future in futures:
+                    future.result()
+            except BaseException:
+                cancel.set()
+                with lock:
+                    for proc in processes:
+                        if proc.poll() is None:
+                            os.killpg(proc.pid, signal.SIGTERM)
+                raise
+    from ship_landing.analysis.transition_report import report
+
+    invalid = report(folder, jobs, mode)
+    log(f"图表已生成，无效或缺失算例 {invalid} 个。")
+    return int(invalid > 0)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("trial", "run", "report"))
+    parser.add_argument(
+        "--jobs", "-j", type=int, default=min(4, os.cpu_count() or 1), help="并发 MATLAB 进程数"
+    )
+    parser.add_argument("--out", type=Path, help="运行目录，指定已有目录可续跑")
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("并发数至少为1")
+    if args.action == "report" and not args.out:
+        parser.error("重新生成图表需要 --out 指定运行目录")
+    mode = "试运行" if args.action == "trial" else "正式测试"
+    folder = (args.out or ROOT / "runs/transition" / f"{mode}_{dt.datetime.now():%Y%m%d_%H%M%S}").resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".运行锁").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.error("该目录已有任务正在执行")
+        if args.action == "report":
+            from ship_landing.analysis.transition_report import report
+
+            plan = json.loads((folder / "运行计划.json").read_text())
+            return int(report(folder, plan["算例"], plan["模式"]) > 0)
+        matlab = shutil.which(os.environ.get("MATLAB_BIN", "matlab"))
+        if not matlab:
+            parser.error("找不到 MATLAB，请执行 deps 或设置 MATLAB_BIN")
+
+        def stop(signum, frame):
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, stop)
+        return run(folder, make_plan(args.action == "trial"), mode, args.jobs, matlab)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
