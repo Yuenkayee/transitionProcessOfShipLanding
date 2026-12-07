@@ -86,6 +86,15 @@ tmux attach -t ship_transition_002
 tail -f runs/transition/tmux_trial/日志/调度终端.log
 ```
 
+如果检查列出的引擎名形如 `MATLAB_1339`，这些 MATLAB 已经共享。要复用现有进程，在提交检查和运行命令的同一个 shell 中设置 `TRANSITION_ENGINE_NAMES`，用空格分隔本次分配给仿真的实际名称。以下用两个会话举例。
+
+```bash
+export TRANSITION_ENGINE_NAMES='MATLAB_1339 MATLAB_1352'
+./scripts/transition_batch.sh shared check --jobs 2
+```
+
+普通提交和 `--detach` 提交均按所列顺序分配会话、按实际名称加锁。直接使用已有 MATLAB 时可跳过 `shared start`。默认引擎名包含进程号，重启 MATLAB 后按 `shared check` 的输出更新名单。执行 `unset TRANSITION_ENGINE_NAMES` 可恢复使用 `ship_transition_001` 等固定名称。
+
 预测试日志显示“调度结束，退出码 0”后，可用同一组会话提交正式测试。`--detach` 为调度器单独创建 tmux 终端（预测试为 `ship_batch_trial`，正式测试为 `ship_batch_run`），SSH 断开后仍会接收进度、保存校验摘要并生成图表。省略该选项可在当前终端前台调度。两种方式均沿用上表的归档和断点续跑机制。
 
 ```bash

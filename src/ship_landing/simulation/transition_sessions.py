@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -13,10 +14,29 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 BATCH = ROOT / "matlab/interface/batch"
+ENGINE_NAMES_ENV = "TRANSITION_ENGINE_NAMES"
 
 
 def session_names(count):
     return [f"ship_transition_{i:03d}" for i in range(1, count + 1)]
+
+
+def explicit_engine_names():
+    names = os.environ.get(ENGINE_NAMES_ENV, "").split()
+    if any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) for name in names):
+        raise RuntimeError(f"{ENGINE_NAMES_ENV} 应为用空格分隔的 MATLAB Engine 名称。")
+    if len(names) != len(set(names)):
+        raise RuntimeError(f"{ENGINE_NAMES_ENV} 中有重复的 MATLAB Engine 名称。")
+    return names
+
+
+def worker_names(count):
+    names = explicit_engine_names()
+    if not names:
+        return session_names(count)
+    if len(names) < count:
+        raise RuntimeError(f"{ENGINE_NAMES_ENV} 仅列出 {len(names)} 个引擎，当前需要 {count} 个。")
+    return names[:count]
 
 
 def start_sessions(names, licmode):
@@ -77,7 +97,8 @@ def reserve(names):
                 raise RuntimeError(f"共享会话 {name} 正由另一个调度任务使用。") from exc
         missing = sorted(set(names) - set(find_matlab()))
         if missing:
-            raise RuntimeError("以下会话尚未共享，请先启动并完成登录：" + "、".join(missing))
+            raise RuntimeError("找不到指定的共享引擎：" + "、".join(missing)
+                               + f"。可通过 {ENGINE_NAMES_ENV} 指定本次要使用的实际共享名称（以空格分隔）。")
         yield
 
 
@@ -85,7 +106,10 @@ def connect(name):
     import matlab.engine
 
     eng = matlab.engine.connect_matlab(name)
-    if eng.getenv("TRANSITION_POOL_ROOT") != str(ROOT):
+    pool_root = eng.getenv("TRANSITION_POOL_ROOT")
+    if not pool_root and name in explicit_engine_names():
+        return eng
+    if pool_root != str(ROOT):
         raise RuntimeError(f"{name} 并非由当前仓库启动，请检查 tmux 所在目录或重建该会话。")
     return eng
 
@@ -113,6 +137,7 @@ def detach_batch(action, count, folder):
     # 已运行的 tmux server 可能保留旧环境。传递本次使用的解释器、库路径及编码。
     keys = ("PYTHONPATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONUTF8", "MPLBACKEND", "MATLAB_BIN")
     env = [f"{k}={os.environ[k]}" for k in keys if k in os.environ]
+    env.append(f"{ENGINE_NAMES_ENV}={os.environ.get(ENGINE_NAMES_ENV, '')}")
     log_file = logs / "调度终端.log"
     subprocess.run(
         [
@@ -201,7 +226,7 @@ def main():
         shared = matlab.engine.find_matlab()
         print("本机 tmux 和 MATLAB Engine 可用。已共享：" + ("、".join(shared) or "暂无"))
         if args.jobs:
-            names = session_names(args.jobs)
+            names = worker_names(args.jobs)
             with reserve(names):
                 for name in names:
                     check_products(name)

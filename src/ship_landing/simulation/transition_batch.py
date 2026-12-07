@@ -278,10 +278,10 @@ def run(folder, jobs, mode, count, matlab, shared=False, monitor_memory=False):
         if shared:
             from ship_landing.simulation.transition_sessions import (
                 reserve,
-                session_names,
+                worker_names,
             )
 
-            names = session_names(count)
+            names = worker_names(count)
             lease = reserve(names)
         memory = nullcontext()
         if monitor_memory:
