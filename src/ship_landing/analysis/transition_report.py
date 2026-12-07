@@ -15,7 +15,9 @@ from matplotlib import font_manager
 from scipy.io import loadmat
 from scipy.io.matlab import MatReadError
 
+from ship_landing.analysis.transition_tracks import draw_tracks
 from ship_landing.simulation.transition_batch import (
+    FIGURE_BEARINGS,
     LABELS,
     LEVELS,
     NOMINAL,
@@ -335,7 +337,7 @@ def table(folder, name, rows, columns=None, printable=False):
 
     def cell(x):
         if isinstance(x, (float, np.floating)):
-            return f"{x:.7g}" if np.isfinite(x) else "—"
+            return f"{x:.10g}" if np.isfinite(x) else "—"
         if isinstance(x, (bool, np.bool_)):
             return "是" if x else "否"
         return x
@@ -774,12 +776,54 @@ def plot_results(folder, mode, views, rows, counts, pairs):
     save(fig, 8, "转弯半径、闭合速度与减速余量")
 
 
+def geometry_comparisons(rows, folder):
+    groups = {}
+    for row in rows:
+        if row.get("geometry", False):
+            key = (row["wind"], row["bearing"], row["offsetAngle"], row["seed"])
+            groups.setdefault(key, {})[row["method"]] = row
+    if not groups:
+        return
+    details = []
+    counts = {}
+    for (w, b, a, seed), arms in sorted(groups.items()):
+        detail = {"来流（米/秒）": w, "方位角（度）": b, "航迹偏角（度）": a, "扰动编号": seed}
+        for m in METHODS:
+            arm = arms.get(m, {})
+            detail[m + "编号"] = arm.get("id", "—")
+            detail[m + "结局"] = arm.get("结局", "缺测")
+            detail[m + "曲线族"] = arm.get("曲线族", "—")
+            detail[m + "规划长度（米）"] = arm.get("规划长度", np.nan)
+        for name, unit in (("规划长度", "米"), ("计划到达", "秒"), ("交接耗时", "秒")):
+            detail[f"A−C{name}差（{unit}）"] = (
+                arms.get("A", {}).get(name, np.nan) - arms.get("C", {}).get(name, np.nan)
+            )
+        details.append(detail)
+        count = counts.setdefault(w, dict.fromkeys(
+            ("计划配对", "可判定配对", "同族", "异族", "仅A获解", "仅C获解", "均未获解",
+             "均完成交接", "仅A完成交接", "仅C完成交接", "均未完成交接"), 0))
+        count["计划配对"] += 1
+        a, c = arms.get("A", {}), arms.get("C", {})
+        if a.get("有效") and c.get("有效"):
+            count["可判定配对"] += 1
+            if a["规划成功"] and c["规划成功"]:
+                count["同族" if a["曲线族"] == c["曲线族"] else "异族"] += 1
+            else:
+                count["仅A获解" if a["规划成功"] else "仅C获解" if c["规划成功"] else "均未获解"] += 1
+            completion = {(True, True): "均完成交接", (True, False): "仅A完成交接",
+                          (False, True): "仅C完成交接", (False, False): "均未完成交接"}
+            count[completion[a["完成"], c["完成"]]] += 1
+    table(folder, "近距几何专项逐对结果", details)
+    table(folder, "近距几何专项候选族与交接计数", [{"来流（米/秒）": w, **n} for w, n in counts.items()])
+
+
 def report(folder, jobs, mode):
     folder = Path(folder)
     out = folder / "图表"
     out.mkdir(exist_ok=True)
     rows = []
     views = {}
+    tracks = {}
     reset_rows = []
     noise_by_seed = {}
     gust_by_case = {}
@@ -851,10 +895,16 @@ def report(folder, jobs, mode):
             # 下次运行按原始参数补算校验失败的归档。
             path.with_suffix(".json").unlink(missing_ok=True)
         rows.append(row)
+        if (c["offsetAngle"] == 0 and c["seed"] == 5102 and c.get("entryRange", 1852) == 1852
+                and c["height"] == 75 and c["down"] == .75 and all(c[k] == val for k, val in NOMINAL.items())):
+            bearing = c["bearing"] % 360
+            if bearing in FIGURE_BEARINGS:
+                tracks[c["wind"], bearing, c["method"]] = (row, None if v is None else v["pos"].copy())
         if c["main"] and c["bearing"] == 90 and c["offsetAngle"] == 0 and c["seed"] == 5102 and v is not None:
             views[c["wind"], c["method"]] = v
     table(out, "驻留复位事件", reset_rows, ["算例编号", "复位时刻（秒）", "同时越界的判据"])
     counts, pairs = comparisons(rows, out)
+    geometry_comparisons(rows, out)
     table(out, "逐架次评价", [{LABELS.get(k, k): val for k, val in r.items()} for r in rows])
     quality = []
     for wind, label in WINDS:
@@ -906,10 +956,13 @@ def report(folder, jobs, mode):
                 )
     table(out, "主试验结局与失效原因", reasons)
     plot_results(out, mode, views, rows, counts, pairs)
+    if len(tracks) == len(WINDS) * len(FIGURE_BEARINGS) * len(METHODS):
+        draw_tracks(out, tracks)
     (out / "批次说明.txt").write_text(
         f"{mode}。清单去重后共 {len(rows)} 个算例，有效 {sum(r['有效'] for r in rows)} 个。\n"
         "五、六级海况对应 CETI 的平均来流速度 12、15 米/秒。舰船匀速北航。\n"
         "图4至图6选取右舷入场、零航迹偏角、扰动编号5102的名义工况。图5和图6展示方法A。\n"
+        "图9在计划含十二个等距方位、两档来流和三种方法时输出，图内标明实际可绘的架次数。\n"
         "表中破折号表示该事件未发生、无可配对记录或独立扰动编号不足。连续指标采用米、秒、米/秒、度及度/秒。\n"
         "方法A与C的最短路径相同时，图中相应曲线可能重合。",
         encoding="utf8",

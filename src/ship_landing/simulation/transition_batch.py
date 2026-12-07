@@ -9,6 +9,7 @@ import hashlib
 import itertools
 import json
 import os
+import random
 import shutil
 import signal
 import subprocess
@@ -21,6 +22,9 @@ from contextlib import nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+FIGURE_BEARINGS = tuple(range(0, 360, 30))
+GEOMETRY_SEEDS = (5102, 5105, 5108)
+BEARING_SEED = 20261207
 MEMORY_TRIAL_SEEDS = (5102, 5105, 5108, 5111)
 NOMINAL = {"radius": 300, "speed": 100, "ship": 30, "distance": 150}
 LEVELS = {"radius": (250, 400), "speed": (90, 110), "ship": (20, 35), "distance": (130, 180)}
@@ -30,6 +34,7 @@ LABELS = {
     "wind": "来流速度（米/秒）",
     "seed": "扰动编号",
     "bearing": "入场方位（度）",
+    "entryRange": "入场水平距离（米）",
     "offsetAngle": "航迹偏角（度）",
     "height": "入场高度（米）",
     "down": "地向速度（米/秒）",
@@ -39,17 +44,23 @@ LABELS = {
     "distance": "捕获纵距（米）",
     "main": "主试验",
     "special": "参数专项",
+    "geometry": "近距几何专项",
 }
 
 
-def make_plan(trial=False, *, trial_seeds=(5102,)):
+def make_plan(trial=False, *, trial_seeds=None):
     cases = {}
+    # 正方位等距网格用于航迹图，每个扇区另取一个可复现的均匀随机内点。
+    rng = random.Random(BEARING_SEED)
+    sampled = [(b * 1_000_000 + rng.randrange(1, 30_000_000)) / 1_000_000 for b in FIGURE_BEARINGS]
+    bearings = sorted((*FIGURE_BEARINGS, *sampled))
 
-    def add(wind, seed, bearing, angle, height, down, method, params, batch):
+    def add(wind, seed, bearing, angle, height, down, method, params, batch, entry_range=1852):
         c = dict(
             wind=wind,
             seed=seed,
             bearing=bearing,
+            entryRange=entry_range,
             offsetAngle=angle,
             height=height,
             down=down,
@@ -58,30 +69,36 @@ def make_plan(trial=False, *, trial_seeds=(5102,)):
         )
         key = tuple(c.values())
         if key not in cases:
-            cases[key] = dict(c, id=f"{len(cases) + 1:04d}", main=False, special=False)
+            cases[key] = dict(c, id=f"{len(cases) + 1:04d}", main=False, special=False, geometry=False)
         cases[key][batch] = True
 
     seeds = range(5101, 5113)
     entries = [(50, 0.0), (75, 0.75), (100, 1.5)]
     for wind, bearing, angle, seed, method in itertools.product(
-        (12, 15), (0, 90, 180, -90), (-60, 0, 60), seeds, "ABC"
+        (12, 15), bearings, (-60, 0, 60), seeds, "ABC"
     ):
         h, vd = entries[(seed - 5101) % 3]
         add(wind, seed, bearing, angle, h, vd, method, NOMINAL, "main")
     settings = [NOMINAL] + [dict(NOMINAL, **{k: v}) for k, levels in LEVELS.items() for v in levels]
     for params, wind, seed, method in itertools.product(settings, (12, 15), seeds, "ABC"):
         add(wind, seed, 90, 0, 75, 0.75, method, params, "special")
+    for wind, bearing, angle, seed, method in itertools.product(
+        (12, 15), FIGURE_BEARINGS, (-60, 0, 60), GEOMETRY_SEEDS, "ABC"
+    ):
+        add(wind, seed, bearing, angle, 75, 0.75, method, NOMINAL, "geometry", entry_range=600)
     jobs = list(cases.values())
-    assert (len(jobs), sum(c["main"] for c in jobs), sum(c["special"] for c in jobs)) == (1488, 864, 648)
     if trial:
-        jobs = [
-            c
-            for c in jobs
-            if c["special"]
-            and c["seed"] in trial_seeds
-            and all(c[k] == NOMINAL[k] for k in ("speed", "ship", "distance"))
-            and c["radius"] in (250, 300)
-        ]
+        seeds = trial_seeds or (5102,)
+        subset = []
+        for c in jobs:
+            if c["seed"] not in seeds or c["offsetAngle"] != 0:
+                continue
+            parameter_case = (c["special"] and c["radius"] in (250, 300)
+                              and all(c[k] == NOMINAL[k] for k in ("speed", "ship", "distance")))
+            new_geometry = (c["geometry"] and c["bearing"] == 60) or (c["main"] and c["bearing"] == sampled[0])
+            if parameter_case or (trial_seeds is None and new_geometry):
+                subset.append(c)
+        return subset
     return jobs
 
 
@@ -349,7 +366,7 @@ def main():
 
         signal.signal(signal.SIGTERM, stop)
         try:
-            seeds = MEMORY_TRIAL_SEEDS if memory_trial else (5102,)
+            seeds = MEMORY_TRIAL_SEEDS if memory_trial else None
             jobs = make_plan(args.action in ("trial", "trial48"), trial_seeds=seeds)
             return run(folder, jobs, mode, args.jobs, matlab, args.shared, monitor_memory=memory_trial)
         except RuntimeError as exc:

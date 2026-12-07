@@ -16,7 +16,12 @@ validateattributes(speed,{'double'},{'scalar','finite','positive'});
 if nargin==2
     bearing=deg2rad(scenario.bearing);
     course=bearing+pi+deg2rad(scenario.offsetAngle);
-    position=[1852*cos(bearing);1852*sin(bearing);-scenario.height];
+    entryRange=1852;
+    if isfield(scenario,'entryRange')
+        entryRange=scenario.entryRange;
+        validateattributes(entryRange,{'numeric'},{'scalar','real','finite','positive'});
+    end
+    position=[entryRange*cos(bearing);entryRange*sin(bearing);-scenario.height];
     horizontal=sqrt(speed^2-scenario.down^2);
     velocity=[horizontal*cos(course);horizontal*sin(course);scenario.down];
     onlyCSC=strcmp(scenario.method,'C');

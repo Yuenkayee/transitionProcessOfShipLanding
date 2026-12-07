@@ -2,6 +2,7 @@ import itertools
 import unittest
 
 from ship_landing.simulation.transition_batch import (
+    FIGURE_BEARINGS,
     LEVELS,
     MEMORY_TRIAL_SEEDS,
     NOMINAL,
@@ -27,14 +28,14 @@ class TransitionPlanTest(unittest.TestCase):
 
     def test_formal_pairing_and_shared_nominal_runs(self):
         jobs = make_plan()
-        self.assertEqual(len({c["id"] for c in jobs}), 1488)
+        self.assertEqual(len({c["id"] for c in jobs}), 6456)
         common = [c for c in jobs if c["main"] and c["special"]]
         self.assertEqual(len(common), 24)
         self.assertEqual({c["seed"] for c in common}, {5102, 5105, 5108, 5111})
         for wind, method in itertools.product((12, 15), "ABC"):
             main = [c for c in jobs if c["wind"] == wind and c["method"] == method and c["main"]]
             special = [c for c in jobs if c["wind"] == wind and c["method"] == method and c["special"]]
-            self.assertEqual(len(main), 144)
+            self.assertEqual(len(main), 864)
             self.assertEqual(len(special), 108)
             for seed in range(5101, 5113):
                 g = [c for c in special if c["seed"] == seed]
@@ -46,9 +47,24 @@ class TransitionPlanTest(unittest.TestCase):
     def test_trial_uses_same_case_ids_and_conditions(self):
         trial = make_plan(trial=True)
         full = {c["id"]: c for c in make_plan()}
-        self.assertEqual(len(trial), 12)
+        self.assertEqual(len(trial), 24)
         self.assertTrue(all(full[c["id"]] == c for c in trial))
         self.assertEqual(
             {(c["wind"], c["method"], c["radius"]) for c in trial},
             set(itertools.product((12, 15), "ABC", (250, 300))),
         )
+
+    def test_coverage_and_near_geometry_pairs(self):
+        jobs = make_plan()
+        angles = {c["bearing"] for c in jobs if c["main"]}
+        self.assertEqual(len(angles), 24)
+        for b in FIGURE_BEARINGS:
+            self.assertIn(b, angles)
+            self.assertEqual(sum(b < a < b + 30 for a in angles), 1)
+        near = [c for c in jobs if c["geometry"]]
+        self.assertEqual(len(near), 648)
+        self.assertTrue(all(c["entryRange"] == 600 and not c["main"] and not c["special"] for c in near))
+        nominal = {(c["wind"], c["bearing"], c["offsetAngle"], c["seed"], c["method"])
+                   for c in jobs if c["main"] and c["entryRange"] == 1852}
+        for c in near:
+            self.assertIn((c["wind"], c["bearing"], c["offsetAngle"], c["seed"], c["method"]), nominal)
