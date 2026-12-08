@@ -9,7 +9,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.ticker import MaxNLocator
 
-from ship_landing.simulation.transition_batch import FIGURE_BEARINGS
+from ship_landing.simulation.transition_batch import FIGURE_BEARINGS, METHODS
 
 TITLE = "图5.1-9 两档来流下不同方位进场的过渡阶段实飞航迹"
 COLORS = dict(
@@ -31,16 +31,23 @@ COLORS = dict(
         ),
     )
 )
-STYLES = {"A": ("-", None, 1), "B": ((0, (5.2, 3.4)), "^", 0.81), "C": ((0, (0.8, 2.85)), "D", 0.55)}
+STYLES = {
+    "A": ("-", None, 1),
+    "B": ((0, (5.2, 3.4)), "^", 0.81),
+    "C": ("-.", "s", 0.72),
+    "D": ((0, (0.8, 2.85)), "D", 0.55),
+}
 WIDTH = 1.6
 SHIP = "#182636"
 
 
-def draw_tracks(folder, tracks):
+def draw_tracks(folder, tracks, methods=METHODS):
     """tracks 以 (来流, 方位, 方法) 为键，保留完整比较清单中的缺测项。"""
     fig, axes = plt.subplots(1, 2, figsize=(14.4, 8.2))
     fig.subplots_adjust(left=0.064, right=0.982, bottom=0.235, top=0.925, wspace=0.115)
-    same = paired = 0
+    styles = dict(STYLES) if "D" in methods else {"A": STYLES["A"], "B": STYLES["B"], "C": STYLES["D"]}
+    pairs = ("AB", "BD") if "D" in methods else ("AC",)
+    totals = {pair: [0, 0] for pair in pairs}
     records = []
     for ax, wind, panel in zip(axes, (12, 15), ("（a）五级海况", "（b）六级海况")):
         paths = {}
@@ -58,12 +65,12 @@ def draw_tracks(folder, tracks):
         ax.grid(True, color="#dfe3e8", linewidth=0.58)
         outside = []
         for (b, m), xy in sorted(paths.items(), key=lambda item: item[0][1]):
-            style, marker, scale = STYLES[m]
+            style, marker, scale = styles[m]
             color = np.asarray(to_rgb(COLORS[b])) * scale
             marked = []
             if marker:
                 arc = np.r_[0, np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
-                i = np.searchsorted(arc, 0.35 if m == "B" else 0.69)
+                i = np.searchsorted(arc, {"B": 0.35, "C": 0.69, "D": 1.03}[m])
                 if i < len(xy):
                     marked = [i]
             ax.plot(
@@ -74,7 +81,7 @@ def draw_tracks(folder, tracks):
                 marker=marker,
                 markevery=marked,
                 markersize=5.2,
-                markerfacecolor="white" if m == "C" else color,
+                markerfacecolor="white" if m in ("C", "D") else color,
                 dash_capstyle="round",
             )
             if ((xy < [-2.43, -2.19]) | (xy > [2.43, 2.34])).any():
@@ -95,10 +102,12 @@ def draw_tracks(folder, tracks):
             ax.plot(0, ship_end, "^", ms=7, color=SHIP, zorder=5)
         ax.plot(0, 0, "s", color=SHIP, ms=7, markeredgecolor="white", zorder=6)
         for b in FIGURE_BEARINGS:
-            if (b, "A") in paths and (b, "C") in paths:
-                paired += 1
-                same += int(np.array_equal(tracks[wind, b, "A"][1], tracks[wind, b, "C"][1]))
-            first = next((paths[b, m][0] for m in "ABC" if (b, m) in paths), None)
+            for pair in pairs:
+                left, right = pair
+                if (b, left) in paths and (b, right) in paths:
+                    totals[pair][0] += 1
+                    totals[pair][1] += int(np.array_equal(tracks[wind, b, left][1], tracks[wind, b, right][1]))
+            first = next((paths[b, m][0] for m in methods if (b, m) in paths), None)
             if first is None:
                 continue
             ax.plot(*first, "o", ms=7.1, mfc="white", mec=COLORS[b], mew=1.6, zorder=6)
@@ -117,7 +126,7 @@ def draw_tracks(folder, tracks):
                 color=COLORS[b],
                 zorder=7,
             )
-        ax.text(0.99, 0.015, f"实绘 {len(paths)}/36 架次", transform=ax.transAxes, ha="right", fontsize=8)
+        ax.text(0.99, 0.015, f"实绘 {len(paths)}/{len(FIGURE_BEARINGS) * len(methods)} 架次", transform=ax.transAxes, ha="right", fontsize=8)
     axes[0].set_ylabel("北向距离（千米）")
     handles = [
         Line2D(
@@ -127,10 +136,10 @@ def draw_tracks(folder, tracks):
             ls=style,
             marker=marker,
             color=SHIP,
-            mfc="white" if m == "C" else SHIP,
+            mfc="white" if m in ("C", "D") else SHIP,
             label=f"方法 {m}",
         )
-        for m, (style, marker, _) in STYLES.items()
+        for m, (style, marker, _) in styles.items()
     ]
     handles.extend(
         [
@@ -139,7 +148,7 @@ def draw_tracks(folder, tracks):
             Line2D([], [], ls="-.", lw=WIDTH, marker="^", color=SHIP, label="舰船航线（向北）"),
         ]
     )
-    fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.105), ncol=6, frameon=False)
+    fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.105), ncol=len(handles), frameon=False)
     fig.text(
         0.5,
         0.067,
@@ -149,7 +158,9 @@ def draw_tracks(folder, tracks):
     fig.text(
         0.5,
         0.029,
-        f"超出主图范围的航迹另附小图。方法 A、C 可逐点比较 {paired} 组，其中三维实飞位置完全重合 {same} 组。",
+        "三维实飞位置完全重合组数／可比较组数    " + "；  ".join(
+            f"{a} 与 {b}：{same}／{paired}" for (a, b), (paired, same) in totals.items()
+        ),
         ha="center",
     )
     fig.savefig(

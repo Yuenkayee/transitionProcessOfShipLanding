@@ -20,15 +20,15 @@ from ship_landing.simulation.transition_batch import (
     FIGURE_BEARINGS,
     LABELS,
     LEVELS,
+    METHODS,
     NOMINAL,
     archive_status,
 )
 
 KN = 1852 / 3600
-METHODS = "ABC"
 STAGES = ("规划成功", "捕获", "进入追近", "完成")
 WINDS = ((12, "五级海况"), (15, "六级海况"))
-COLORS = ("#165a78", "#b95832", "#378062")
+COLORS = ("#165a78", "#b95832", "#378062", "#71529d")
 PARAMETERS = {
     "radius": "最小转弯半径（米）",
     "speed": "机速（节）",
@@ -205,6 +205,7 @@ def measurements(case, mat):
         完成=outcome == "稳定交接",
         规划长度=float(sum(plan[11:14])),
         计划到达=arr,
+        末弧时长=float(plan[13] / plan[6]) if plan[10] else 0.0,
         曲线族="".join({0: "S", 1: "R", -1: "L"}[a] for a in plan[8:11]),
         复位次数=len(resets),
     )
@@ -388,7 +389,7 @@ def interval_by_seed(items, statistic, stratified, seeds):
     return np.percentile(estimates, [2.5, 97.5])
 
 
-def comparisons(rows, folder):
+def comparisons(rows, folder, methods=METHODS):
     counts = []
     pairs = []
     sensitivity = []
@@ -399,7 +400,7 @@ def comparisons(rows, folder):
     seeds = sorted({c["seed"] for c in rows})
     main = [c for c in rows if c["main"]]
     for wind, label in WINDS:
-        for method in METHODS:
+        for method in methods:
             group = [c for c in main if c["wind"] == wind and c["method"] == method]
             valid = sum(c["有效"] for c in group)
             totals = {k: sum(c[k] for c in group if c["有效"]) for k in STAGES}
@@ -419,8 +420,8 @@ def comparisons(rows, folder):
                     有效样本完成率=done / valid if valid else np.nan,
                     有效样本区间下限=ci[0],
                     有效样本区间上限=ci[1],
-                    缺测全失败下界=done / n,
-                    缺测全成功上界=(done + n - valid) / n,
+                    缺测全失败下界=done / n if n else np.nan,
+                    缺测全成功上界=(done + n - valid) / n if n else np.nan,
                 )
             )
             for geo in sorted({(c["bearing"], c["offsetAngle"]) for c in group}):
@@ -446,18 +447,21 @@ def comparisons(rows, folder):
                 for c in main
                 if c["wind"] == wind and c["method"] == m and c["有效"]
             }
-            for m in METHODS
+            for m in methods
         }
-        for m in "BC":
-            common = sorted(arms["A"].keys() & arms[m].keys())
-            values = [(k[2], int(arms["A"][k]["完成"]) - int(arms[m][k]["完成"])) for k in common]
-            metrics = ("规划长度", "捕获滞后", "交接耗时")
+        contrasts = [("A", m) for m in methods if m != "A"]
+        if "D" in methods:
+            contrasts.extend([("B", "C"), ("B", "D")])
+        for ref, m in contrasts:
+            common = sorted(arms[ref].keys() & arms[m].keys())
+            values = [(k[2], int(arms[ref][k]["完成"]) - int(arms[m][k]["完成"])) for k in common]
+            metrics = ("末弧时长", "规划长度", "计划到达", "捕获滞后", "交接耗时")
             by_metric = {name: [] for name in metrics}
             for k in common:
-                a, other = arms["A"][k], arms[m][k]
+                a, other = arms[ref][k], arms[m][k]
                 detail = {
                     "海况": label,
-                    "对照": "A−" + m,
+                    "对照": ref + "−" + m,
                     "前者编号": a["id"],
                     "后者编号": other["id"],
                     "前者结局": a["结局"],
@@ -476,7 +480,7 @@ def comparisons(rows, folder):
                 continuous.append(
                     {
                         "海况": label,
-                        "对照": "A−" + m,
+                        "对照": ref + "−" + m,
                         "指标": name,
                         "有效配对数": len(diffs),
                         "配对差中位数": median([v for _, v in diffs]),
@@ -486,7 +490,7 @@ def comparisons(rows, folder):
                 )
             for bearing, angle in sorted({(c["bearing"], c["offsetAngle"]) for c in main}):
                 sub = [
-                    (k[2], int(arms["A"][k]["完成"]) - int(arms[m][k]["完成"]))
+                    (k[2], int(arms[ref][k]["完成"]) - int(arms[m][k]["完成"]))
                     for k in common
                     if k[:2] == (bearing, angle)
                 ]
@@ -496,7 +500,7 @@ def comparisons(rows, folder):
                         "海况": label,
                         "方位角": bearing,
                         "航迹偏角": angle,
-                        "对照": "A−" + m,
+                        "对照": ref + "−" + m,
                         "有效配对数": len(sub),
                         "仅前者成功": sum(v == 1 for _, v in sub),
                         "仅后者成功": sum(v == -1 for _, v in sub),
@@ -509,7 +513,7 @@ def comparisons(rows, folder):
             pairs.append(
                 {
                     "海况": label,
-                    "对照": "A−" + m,
+                    "对照": ref + "−" + m,
                     "有效配对数": len(values),
                     "仅前者成功": sum(v == 1 for _, v in values),
                     "仅后者成功": sum(v == -1 for _, v in values),
@@ -520,7 +524,7 @@ def comparisons(rows, folder):
             )
     special = [c for c in rows if c["special"]]
     for wind, label in WINDS:
-        for method in METHODS:
+        for method in methods:
             group = [c for c in special if c["wind"] == wind and c["method"] == method]
             baseline = {c["seed"]: c for c in group if all(c[k] == v for k, v in NOMINAL.items())}
             for param, levels in LEVELS.items():
@@ -564,7 +568,7 @@ def comparisons(rows, folder):
     return counts, pairs
 
 
-def plot_results(folder, mode, views, rows, counts, pairs):
+def plot_results(folder, mode, views, rows, counts, pairs, methods=METHODS):
     setup_font()
 
     def save(fig, number, title):
@@ -583,7 +587,7 @@ def plot_results(folder, mode, views, rows, counts, pairs):
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 5), constrained_layout=True)
     for ax, (wind, label) in zip(axes, WINDS):
-        for method, color in zip(METHODS, COLORS):
+        for method, color in zip(methods, COLORS):
             view = views.get((wind, method))
             if view is None:
                 continue
@@ -695,22 +699,22 @@ def plot_results(folder, mode, views, rows, counts, pairs):
     fig, axes = plt.subplots(2, 2, figsize=(11, 7), constrained_layout=True)
     for i, (_, label) in enumerate(WINDS):
         left, right = axes[i]
-        for m, c in zip(METHODS, COLORS):
+        for m, c in zip(methods, COLORS):
             row = next(r for r in counts if r["海况"] == label and r["方法"] == m)
             left.plot(
-                range(4), [row[s] / row["计划数"] for s in STAGES], marker="o", color=c, label="方法" + m
+                range(4), [row[s] / row["计划数"] if row["计划数"] else np.nan for s in STAGES], marker="o", color=c, label="方法" + m
             )
         left.set(xticks=range(4), xticklabels=STAGES, title=label, ylabel="累计通过比例", ylim=(-0.05, 1.05))
         right.axhline(0, color="k", ls=":")
         right.set(
-            xticks=[0, 1],
-            xticklabels=["A−B", "A−C"],
+            xticks=range(len(methods) - 1),
+            xticklabels=["A−" + m for m in methods[1:]],
             ylabel="成对完成率差",
             title=label,
             ylim=(-1.25, 1.25),
-            xlim=(-0.5, 1.5),
+            xlim=(-0.5, len(methods) - 1.5),
         )
-        for j, r in enumerate(g for g in pairs if g["海况"] == label):
+        for j, r in enumerate(g for g in pairs if g["海况"] == label and g["对照"].startswith("A−")):
             d = r["完成率差"]
             if np.isfinite(d):
                 right.scatter(j, d, color=COLORS[j])
@@ -735,7 +739,7 @@ def plot_results(folder, mode, views, rows, counts, pairs):
     fig, axes = plt.subplots(2, 1, figsize=(10, 8), constrained_layout=True)
     special = [r for r in rows if r["special"] and r["有效"]]
     for (wind, label), marker in zip(WINDS, ("o", "s")):
-        for m, color in zip(METHODS, COLORS):
+        for m, color in zip(methods, COLORS):
             g = [r for r in special if r["wind"] == wind and r["method"] == m]
             rs = [r for r in g if all(r[k] == NOMINAL[k] for k in ("speed", "ship", "distance"))]
             radii = sorted({r["radius"] for r in rs})
@@ -776,7 +780,7 @@ def plot_results(folder, mode, views, rows, counts, pairs):
     save(fig, 8, "转弯半径、闭合速度与减速余量")
 
 
-def geometry_comparisons(rows, folder):
+def geometry_comparisons(rows, folder, methods=METHODS):
     groups = {}
     for row in rows:
         if row.get("geometry", False):
@@ -788,36 +792,47 @@ def geometry_comparisons(rows, folder):
     counts = {}
     for (w, b, a, seed), arms in sorted(groups.items()):
         detail = {"来流（米/秒）": w, "方位角（度）": b, "航迹偏角（度）": a, "扰动编号": seed}
-        for m in METHODS:
+        for m in methods:
             arm = arms.get(m, {})
             detail[m + "编号"] = arm.get("id", "—")
             detail[m + "结局"] = arm.get("结局", "缺测")
             detail[m + "曲线族"] = arm.get("曲线族", "—")
             detail[m + "规划长度（米）"] = arm.get("规划长度", np.nan)
-        for name, unit in (("规划长度", "米"), ("计划到达", "秒"), ("交接耗时", "秒")):
-            detail[f"A−C{name}差（{unit}）"] = (
-                arms.get("A", {}).get(name, np.nan) - arms.get("C", {}).get(name, np.nan)
-            )
-        details.append(detail)
-        count = counts.setdefault(w, dict.fromkeys(
-            ("计划配对", "可判定配对", "同族", "异族", "仅A获解", "仅C获解", "均未获解",
-             "均完成交接", "仅A完成交接", "仅C完成交接", "均未完成交接"), 0))
-        count["计划配对"] += 1
-        a, c = arms.get("A", {}), arms.get("C", {})
-        if a.get("有效") and c.get("有效"):
+            detail[m + "末弧时长（秒）"] = arm.get("末弧时长", np.nan)
+            detail[m + "计划到达（秒）"] = arm.get("计划到达", np.nan)
+        contrasts = (("A", "B"), ("B", "D")) if "D" in methods else (("A", "C"),)
+        for ref, other in contrasts:
+            a, b_arm = arms.get(ref, {}), arms.get(other, {})
+            for name, unit in (("末弧时长", "秒"), ("规划长度", "米"), ("计划到达", "秒"), ("交接耗时", "秒")):
+                detail[f"{ref}−{other}{name}差（{unit}）"] = a.get(name, np.nan) - b_arm.get(name, np.nan)
+            kinds = ("同族", "异族", f"仅{ref}获解", f"仅{other}获解", "均未获解",
+                     "均完成交接", f"仅{ref}完成交接", f"仅{other}完成交接", "均未完成交接")
+            tag = ref + "−" + other
+            count = counts.setdefault((w, tag), dict.fromkeys(("计划配对", "可判定配对", *kinds), 0))
+            count["计划配对"] += 1
+            if not (a.get("有效") and b_arm.get("有效")):
+                continue
             count["可判定配对"] += 1
-            if a["规划成功"] and c["规划成功"]:
-                count["同族" if a["曲线族"] == c["曲线族"] else "异族"] += 1
+            if a["规划成功"] and b_arm["规划成功"]:
+                kind = "同族" if a["曲线族"] == b_arm["曲线族"] else "异族"
+            elif a["规划成功"]:
+                kind = f"仅{ref}获解"
+            elif b_arm["规划成功"]:
+                kind = f"仅{other}获解"
             else:
-                count["仅A获解" if a["规划成功"] else "仅C获解" if c["规划成功"] else "均未获解"] += 1
-            completion = {(True, True): "均完成交接", (True, False): "仅A完成交接",
-                          (False, True): "仅C完成交接", (False, False): "均未完成交接"}
-            count[completion[a["完成"], c["完成"]]] += 1
+                kind = "均未获解"
+            count[kind] += 1
+            completion = {(True, True): "均完成交接", (True, False): f"仅{ref}完成交接",
+                          (False, True): f"仅{other}完成交接", (False, False): "均未完成交接"}
+            count[completion[a["完成"], b_arm["完成"]]] += 1
+        details.append(detail)
     table(folder, "近距几何专项逐对结果", details)
-    table(folder, "近距几何专项候选族与交接计数", [{"来流（米/秒）": w, **n} for w, n in counts.items()])
+    table(folder, "近距几何专项候选族与交接计数", [
+        {"来流（米/秒）": w, "对照": tag, **n} for (w, tag), n in counts.items()
+    ])
 
 
-def report(folder, jobs, mode):
+def report(folder, jobs, mode, methods=METHODS):
     folder = Path(folder)
     out = folder / "图表"
     out.mkdir(exist_ok=True)
@@ -847,6 +862,11 @@ def report(folder, jobs, mode):
             ):
                 raise ValueError("噪声功率、采样周期、种子、风速或强度与计划不一致")
             row, v = measurements(c, mat)
+            if v is not None and methods == METHODS:
+                if bool(mat["useL1"]) != (c["method"] == "C"):
+                    raise ValueError("归档制导模式与方法定义不符")
+                if c["method"] == "A" and (abs(v["plan"][10]) != 1 or not row["末弧时长"] > 4):
+                    raise ValueError("方法A的计划末段必须为时长严格大于4秒的圆弧")
             if v is not None:
                 for bank, key, signal_name in [
                     (noise_by_seed, c["seed"], "noise_input"),
@@ -903,12 +923,12 @@ def report(folder, jobs, mode):
         if c["main"] and c["bearing"] == 90 and c["offsetAngle"] == 0 and c["seed"] == 5102 and v is not None:
             views[c["wind"], c["method"]] = v
     table(out, "驻留复位事件", reset_rows, ["算例编号", "复位时刻（秒）", "同时越界的判据"])
-    counts, pairs = comparisons(rows, out)
-    geometry_comparisons(rows, out)
+    counts, pairs = comparisons(rows, out, methods)
+    geometry_comparisons(rows, out, methods)
     table(out, "逐架次评价", [{LABELS.get(k, k): val for k, val in r.items()} for r in rows])
     quality = []
     for wind, label in WINDS:
-        for m in METHODS:
+        for m in methods:
             group = [r for r in rows if r["main"] and r["wind"] == wind and r["method"] == m and r["有效"]]
             error_keys = sorted(
                 {
@@ -919,6 +939,7 @@ def report(folder, jobs, mode):
                 }
             )
             for key in (
+                "末弧时长",
                 "捕获误差",
                 "捕获滞后",
                 "减速历时",
@@ -943,7 +964,7 @@ def report(folder, jobs, mode):
     table(out, "飞行品质与终端驻留统计", quality)
     reasons = []
     for wind, label in WINDS:
-        for m in METHODS:
+        for m in methods:
             group = [r for r in rows if r["main"] and r["wind"] == wind and r["method"] == m]
             for result in sorted({r["结局"] for r in group}):
                 reasons.append(
@@ -955,16 +976,16 @@ def report(folder, jobs, mode):
                     }
                 )
     table(out, "主试验结局与失效原因", reasons)
-    plot_results(out, mode, views, rows, counts, pairs)
-    if len(tracks) == len(WINDS) * len(FIGURE_BEARINGS) * len(METHODS):
-        draw_tracks(out, tracks)
+    plot_results(out, mode, views, rows, counts, pairs, methods)
+    if len(tracks) == len(WINDS) * len(FIGURE_BEARINGS) * len(methods):
+        draw_tracks(out, tracks, methods)
     (out / "批次说明.txt").write_text(
         f"{mode}。清单去重后共 {len(rows)} 个算例，有效 {sum(r['有效'] for r in rows)} 个。\n"
         "五、六级海况对应 CETI 的平均来流速度 12、15 米/秒。舰船匀速北航。\n"
         "图4至图6选取右舷入场、零航迹偏角、扰动编号5102的名义工况。图5和图6展示方法A。\n"
-        "图9在计划含十二个等距方位、两档来流和三种方法时输出，图内标明实际可绘的架次数。\n"
+        f"图9在计划含十二个等距方位、两档来流和方法{'、'.join(methods)}时输出，图内标明实绘架次数。\n"
         "表中破折号表示该事件未发生、无可配对记录或独立扰动编号不足。连续指标采用米、秒、米/秒、度及度/秒。\n"
-        "方法A与C的最短路径相同时，图中相应曲线可能重合。",
+        "三维实飞位置完全重合的组数按各方法的完整有效时段逐采样核对。",
         encoding="utf8",
     )
     return sum(not r["有效"] for r in rows)

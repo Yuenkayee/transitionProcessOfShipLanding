@@ -25,7 +25,14 @@ ROOT = Path(__file__).resolve().parents[3]
 FIGURE_BEARINGS = tuple(range(0, 360, 30))
 GEOMETRY_SEEDS = (5102, 5105, 5108)
 BEARING_SEED = 20261207
-MEMORY_TRIAL_SEEDS = (5102, 5105, 5108, 5111)
+MEMORY_TRIAL_SEEDS = (5102, 5105, 5108)
+METHODS = "ABCD"
+METHOD_DESCRIPTIONS = {
+    "A": "六类候选，末弧时长严格大于4秒，解析制导",
+    "B": "六类候选，原规划，解析制导",
+    "C": "与B相同的规划，离散航路点与三维L1制导",
+    "D": "四类含直线段的候选，原规划，解析制导",
+}
 NOMINAL = {"radius": 300, "speed": 100, "ship": 30, "distance": 150}
 LEVELS = {"radius": (250, 400), "speed": (90, 110), "ship": (20, 35), "distance": (130, 180)}
 LABELS = {
@@ -75,15 +82,15 @@ def make_plan(trial=False, *, trial_seeds=None):
     seeds = range(5101, 5113)
     entries = [(50, 0.0), (75, 0.75), (100, 1.5)]
     for wind, bearing, angle, seed, method in itertools.product(
-        (12, 15), bearings, (-60, 0, 60), seeds, "ABC"
+        (12, 15), bearings, (-60, 0, 60), seeds, METHODS
     ):
         h, vd = entries[(seed - 5101) % 3]
         add(wind, seed, bearing, angle, h, vd, method, NOMINAL, "main")
     settings = [NOMINAL] + [dict(NOMINAL, **{k: v}) for k, levels in LEVELS.items() for v in levels]
-    for params, wind, seed, method in itertools.product(settings, (12, 15), seeds, "ABC"):
+    for params, wind, seed, method in itertools.product(settings, (12, 15), seeds, METHODS):
         add(wind, seed, 90, 0, 75, 0.75, method, params, "special")
     for wind, bearing, angle, seed, method in itertools.product(
-        (12, 15), FIGURE_BEARINGS, (-60, 0, 60), GEOMETRY_SEEDS, "ABC"
+        (12, 15), FIGURE_BEARINGS, (-60, 0, 60), GEOMETRY_SEEDS, METHODS
     ):
         add(wind, seed, bearing, angle, 75, 0.75, method, NOMINAL, "geometry", entry_range=600)
     jobs = list(cases.values())
@@ -91,11 +98,13 @@ def make_plan(trial=False, *, trial_seeds=None):
         seeds = trial_seeds or (5102,)
         subset = []
         for c in jobs:
-            if c["seed"] not in seeds or c["offsetAngle"] != 0:
+            if c["seed"] not in seeds:
                 continue
             parameter_case = (c["special"] and c["radius"] in (250, 300)
                               and all(c[k] == NOMINAL[k] for k in ("speed", "ship", "distance")))
-            new_geometry = (c["geometry"] and c["bearing"] == 60) or (c["main"] and c["bearing"] == sampled[0])
+            new_geometry = (c["geometry"] and c["bearing"] == 60 and c["offsetAngle"] == 0) or (
+                c["main"] and c["bearing"] == sampled[6] and c["offsetAngle"] == -60
+            )
             if parameter_case or (trial_seeds is None and new_geometry):
                 subset.append(c)
         return subset
@@ -144,7 +153,7 @@ def archive_status(folder, c):
 
 def run(folder, jobs, mode, count, matlab, shared=False, monitor_memory=False):
     manifest = folder / "运行计划.json"
-    plan = {"模式": mode, "模型与程序摘要": fingerprint(), "算例": jobs}
+    plan = {"模式": mode, "方法定义": METHOD_DESCRIPTIONS, "模型与程序摘要": fingerprint(), "算例": jobs}
     if manifest.exists() and json.loads(manifest.read_text()) != plan:
         raise ValueError("输出目录已有不同的运行计划或模型版本，请使用新的输出目录")
     save_json(manifest, plan)
@@ -356,7 +365,9 @@ def main():
             from ship_landing.analysis.transition_report import report
 
             plan = json.loads((folder / "运行计划.json").read_text())
-            return int(report(folder, plan["算例"], plan["模式"]) > 0)
+            # 历史三方法清单在离线重绘时继续沿用原字母含义。
+            methods = METHODS if "方法定义" in plan else "ABC"
+            return int(report(folder, plan["算例"], plan["模式"], methods) > 0)
         matlab = shutil.which(os.environ.get("MATLAB_BIN", "matlab"))
         if not args.shared and not matlab:
             parser.error("找不到 MATLAB，请执行 deps 或设置 MATLAB_BIN")

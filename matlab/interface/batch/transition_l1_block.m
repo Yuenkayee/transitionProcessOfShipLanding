@@ -1,6 +1,6 @@
 function transition_l1_block(block)
 % 离散状态保存指令方向及 L1 参考点进度。在当前拍用实测状态生成下一拍指令。
-block.NumDialogPrms=3; % 航路点、初速、方法B使能
+block.NumDialogPrms=3; % 航路点、初速、L1制导使能
 block.NumInputPorts=4;
 block.NumOutputPorts=1;
 for k=1:4

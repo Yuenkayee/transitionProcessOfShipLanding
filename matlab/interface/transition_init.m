@@ -24,7 +24,8 @@ if nargin==2
     position=[entryRange*cos(bearing);entryRange*sin(bearing);-scenario.height];
     horizontal=sqrt(speed^2-scenario.down^2);
     velocity=[horizontal*cos(course);horizontal*sin(course);scenario.down];
-    onlyCSC=strcmp(scenario.method,'C');
+    assert(ismember(string(scenario.method),["A","B","C","D"]),'未知试验方法');
+    onlyCSC=strcmp(scenario.method,'D');
     useFinalTurnGate=strcmp(scenario.method,'A');
 else
     % Reconstruct the original three first-leg velocities, including down speed.
@@ -41,7 +42,7 @@ else
     onlyCSC=false;
     useFinalTurnGate=true;
 end
-% The interactive model uses method A. B and C keep their baseline planners.
+% The interactive model uses method A. The three controls use the original intercept solver.
 minFinalTurnTime=4.0*double(useFinalTurnGate);
 [plan,arrival]=dubins_plan(position,velocity,shipSpeed,offset,radius,onlyCSC,minFinalTurnTime);
 transitions=plan(6)+[0;cumsum(plan(12:14))]/speed;

@@ -54,7 +54,8 @@ for k=1:numel(jobs)
         rec.plan=getVariable(ws,'dubinsPlan'); rec.arrival=getVariable(ws,'dubinsArrival');
         rec.trim=getVariable(ws,'euler_0');
         rec.points=waypoints(rec.plan);
-        assignin(ws,'batchPoints',rec.points); assignin(ws,'batchL1',strcmp(c.method,'B'));
+        rec.useL1=strcmp(c.method,'C');
+        assignin(ws,'batchPoints',rec.points); assignin(ws,'batchL1',rec.useL1);
         [out,rec.message]=simulate(mdl);
         [rec.trace,rec.time,rec.clocks,rec.channels]=archive(out);
         s=rec.trace;
