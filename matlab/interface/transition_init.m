@@ -25,6 +25,7 @@ if nargin==2
     horizontal=sqrt(speed^2-scenario.down^2);
     velocity=[horizontal*cos(course);horizontal*sin(course);scenario.down];
     onlyCSC=strcmp(scenario.method,'C');
+    useFinalTurnGate=strcmp(scenario.method,'A');
 else
     % Reconstruct the original three first-leg velocities, including down speed.
     cases=[-20 50;8 75;24 100];
@@ -38,8 +39,11 @@ else
     velocity=speed*leg/norm(leg);
     position=start+[0;12;-3];
     onlyCSC=false;
+    useFinalTurnGate=true;
 end
-[plan,arrival]=dubins_plan(position,velocity,shipSpeed,offset,radius,onlyCSC);
+% The interactive model uses method A. B and C keep their baseline planners.
+minFinalTurnTime=4.0*double(useFinalTurnGate);
+[plan,arrival]=dubins_plan(position,velocity,shipSpeed,offset,radius,onlyCSC,minFinalTurnTime);
 transitions=plan(6)+[0;cumsum(plan(12:14))]/speed;
 times=unique([0;transitions;linspace(0,arrival,max(2,ceil(arrival*speed/12)))']);
 curve=zeros(3,numel(times));
